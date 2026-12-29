@@ -95,6 +95,21 @@ async function testStatusFilters() {
   check(rows.length === 2 && !$('#links li:not(.expired)') && more.hidden, 'retry expired');
 }
 
+async function testServerClock() {
+  const { ServerClock } = await import('/features/links/linkDeadlines.js');
+  const server = new ServerClock();
+  server.observe(7_000, 0, 6_000);
+  check(server.estimate(6_000) === 10_000, 'first clock estimate');
+  server.observe(7_100, 6_000, 6_200);
+  // The samples allow offsets [1000, 7000] and [900, 1100]. Their overlap has midpoint 1050.
+  check(server.estimate(6_200) === 7_250, 'narrow the estimate after asymmetric latency');
+  server.observe(12_000, 6_200, 12_200);
+  check(server.estimate(12_200) === 13_250, 'retain tighter bounds during slow requests');
+  server.observe(90_100, 12_200, 12_400);
+  server.observe(40_000, 12_400, 12_600);
+  check(server.estimate(12_600) === 90_400, 'ignore an older sample after sleep');
+}
+
 async function testFilterClock() {
   const { createLinkLibrary } = await import('/features/links/links.js');
   const library = $('#library').cloneNode(true);
@@ -139,11 +154,13 @@ async function testFilterClock() {
   const unavailable = new Response(null, { status: 503 });
   let failure;
   let reads = 0;
+  let outboundMillis = 1_500;
+  let inboundMillis = 1_500;
   async function read(before, status, signal) {
     reads++;
     if (interrupt) return interrupt(signal);
-    const serverTimeMillis = server + now + 1_500;
-    advance(3_000);
+    const serverTimeMillis = server + now + outboundMillis;
+    advance(outboundMillis + inboundMillis);
     signal.throwIfAborted();
     if (failure && before) return failure;
     const start = data.findIndex(item => item.code === before) + 1;
@@ -160,18 +177,33 @@ async function testFilterClock() {
   }
   let refresh;
 
+  async function checkAsymmetricDelay() {
+    outboundMillis = 6_000;
+    inboundMillis = 0;
+    data = [link('delayed', 8_000)];
+    await select('all');
+    check(find('.copy').disabled, 'first estimate is ahead after a slow outbound request');
+    outboundMillis = inboundMillis = 100;
+    const [refresh] = timers.keys();
+    await refresh();
+    check(!find('.copy').disabled && find('a[href]'), 'accurate sample restores a still-active link');
+    advance(1_800);
+    check(find('.copy').disabled, 'corrected deadline still expires');
+    outboundMillis = inboundMillis = 1_500;
+  }
+
   async function checkFilteredDeadlines() {
     for (const status of ['active', 'expiring-soon']) {
       data = status === 'active' ? [link('short', 2_000)] : [];
       await select(status);
-      check(!rows.length, status + ' is empty on arrival');
+      check(!find('li:not([hidden])') && !find('a[href]'), status + ' is empty on arrival');
       [refresh] = timers.keys();
       data = batch(20, 10_000);
       await refresh();
       check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
       find('.copy').focus();
       advance(7_000);
-      check(!rows.length && document.activeElement.value === status, status + ' expiry and focus');
+      check(!find('li:not([hidden])') && document.activeElement.value === status, status + ' expiry and focus');
     }
   }
 
@@ -196,7 +228,7 @@ async function testFilterClock() {
 
   async function checkFocusDuringEdits() {
     dialog.open = true;
-    data.push(...batch(61).slice(21));
+    data.push(...batch(81).slice(21));
     await refresh();
     check(rows.length === 21, 'pause editing');
     dialog.open = false;
@@ -241,7 +273,7 @@ async function testFilterClock() {
     check(rows.length === 60 && reads === 3 && more.textContent === 'Try again', 'failed fourth page');
     data[60] = link('last');
     await more.onclick();
-    check(rows.length === 61 && notice.textContent.includes('paused'), 'bounded refresh');
+    check(rows.length === 80 && notice.textContent.includes('paused'), 'bounded refresh');
     const watcher = [...timers.keys()].find(callback => wait(callback) === 60_000);
     reads = 0;
     await watcher();
@@ -254,8 +286,19 @@ async function testFilterClock() {
     interrupt = null;
     reads = 0;
     await refresh();
-    check(reads === 1 && rows.length === 61 && rows[60].matches('.expired'), 'sleep without focus event');
+    check(reads === 1 && rows.length === 80 && rows[60].matches('.expired'), 'sleep without focus event');
     check(notice.textContent.includes('paused'), 'clear stale clock warning on recovery');
+
+    advance(70_000);
+    failure = unavailable;
+    await more.onclick();
+    const message = notice.textContent;
+    check(notice.dataset.state === 'error' && wait(refresh) === 60_000, 'backoff after failed fifth page');
+    await refresh();
+    check(notice.textContent === message && more.textContent === 'Try again', 'clock check preserves append error');
+    failure = null;
+    await more.onclick();
+    check(rows.length === 81 && notice.textContent.includes('paused'), 'retry fifth page');
   }
 
   async function checkClockCorrectionAndRenewal() {
@@ -283,6 +326,16 @@ async function testFilterClock() {
 
   }
 
+  async function checkExtremeRetryDelay() {
+    interrupt = () => new Response(null, { status: 429, headers: { 'Retry-After': '999999999' } });
+    await select('all');
+    interrupt = null;
+    check(wait(refresh) === 300_000, 'bounded cooldown');
+    advance(300_000);
+    await until(() => timers.has(refresh), library);
+    check(rows.length === 20, 'recovered after bounded cooldown');
+  }
+
   async function checkInvalidDataAndRendering() {
     failure = null;
     data[0].title = {};
@@ -295,12 +348,14 @@ async function testFilterClock() {
   }
 
   try {
+    await checkAsymmetricDelay();
     await checkFilteredDeadlines();
     await checkDeletionAndRetry();
     await checkFocusDuringEdits();
     await checkRetryAfter();
     await checkSlowPagesAndSleep();
     await checkClockCorrectionAndRenewal();
+    await checkExtremeRetryDelay();
     await checkInvalidDataAndRendering();
   } finally {
     delete list.replaceChildren;
@@ -749,6 +804,7 @@ async function testSignOut() {
 try {
   await testLinkLibrary();
   await testStatusFilters();
+  await testServerClock();
   await testFilterClock();
   await testDashboard();
   await testLateDashboardResponse();

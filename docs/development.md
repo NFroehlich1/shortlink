@@ -170,9 +170,9 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 Pass `next` as `before` with the same `status`. Deploy the API first to provide filters and database time (`serverTimeMillis` in Unix milliseconds).
 
-The focused list refreshes once a minute unless you are editing. Beyond three pages, reselect the filter to refresh the results. Visible links still expire locally. The browser estimates database time using the midpoint of each request. Network delays can shift the displayed deadline. The server always makes the final decision.
+The focused list refreshes once a minute unless you are editing. Beyond three pages, reselect the filter to refresh the results. Visible links still expire locally. The browser uses the send and receive times to bound the database clock offset. An accurate sample can correct an early expiry after a slow request. The server always makes the final decision.
 
-Monitor `shortlink.list` by filter and HTTP errors by code in [metrics](#local-health-and-metrics). Ten HTTP 429s in five minutes trigger the `http_429` log and configured [alert](#security-alerts).
+The library backs off on HTTP 429 and caps `Retry-After` at five minutes. Monitor `shortlink.list` by filter and HTTP errors by code in [metrics](#local-health-and-metrics). Ten HTTP 429s in five minutes trigger the `http_429` log and configured [alert](#security-alerts).
 
 PostgreSQL 17.12, 100k links, first page, three warm `expiring-soon` runs (median). Permanent links, parallel scan 3.244 ms vs V11 expiry index 0.020 ms. All expired 0.031 ms, due in an hour 0.019 ms (creation index). V11 may block writes.
 

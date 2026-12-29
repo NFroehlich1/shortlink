@@ -3,7 +3,8 @@ import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, shortUrlFor } from './linkApi.js';
-import { createExpiryTimer, destinationLabel, displayShortUrl } from './linkDisplay.js';
+import { createLinkDeadlines } from './linkDeadlines.js';
+import { destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { isValidCode, validateLink } from './linkValidation.js';
 import { APPEND, REFRESH, LinkPages, createPageRequests } from './pageRequests.js';
 
@@ -16,11 +17,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const list = find('#links');
   const more = find('#more');
   const notice = find('#library-message');
-  const expiryTimer = createExpiryTimer(refreshExpiries, clock);
+  const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility);
   const dialog = adapters.dialog ?? document.querySelector('#manage');
   const requests = createPageRequests(() => load(REFRESH), dialog, clock);
   const records = new WeakMap();
-  let serverOffset = -Infinity;
   let status = 'all';
   let pages;
 
@@ -35,13 +35,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function listMessage() {
     if (pages.paused) return 'Updates paused. Reselect a filter to refresh.';
-    if (list.children.length) return '';
+    if (hasVisibleLinks()) return '';
+    if (!more.hidden) return 'Load more to see earlier links.';
     return status === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
 
   function hide() {
     requests.cancel();
-    expiryTimer.stop();
+    deadlines.reset();
     list.replaceChildren();
     more.onclick = null;
     showFeedback(notice, '');
@@ -52,7 +53,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     status = value;
     find('#expiry-window').hidden = status !== 'expiring-soon';
     for (const button of filters) button.setAttribute('aria-pressed', button.value === status);
-    expiryTimer.stop();
+    deadlines.reset(status);
     list.replaceChildren();
     more.hidden = true;
     pages = new LinkPages();
@@ -72,7 +73,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (request.throttled) throw new Error();
       if (clockOnly) {
         await readPage('', request);
-        if (request.current()) showFeedback(notice, listMessage());
+        if (request.current()) showClockStatus();
       } else {
         const result = await pages.read(request, before, readPage);
         if (!result || !request.readable()) return;
@@ -82,11 +83,15 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     } catch {
       if (!request.current()) return;
       outcome = 'failed';
-      if (clockOnly) showFeedback(notice, 'Expiry times may be stale. Retrying…', 'error');
-      else offerRetry(kind, before, request.throttled);
+      if (clockOnly) showClockStatus('Expiry times may be stale. Retrying…');
+      else {
+        const message = request.throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
+        pages.failed(kind, message);
+        offerRetry(kind, before, message);
+      }
     } finally {
       if (request.current()) {
-        refreshExpiries();
+        deadlines.refresh();
         requests.finish(request, outcome, pages.paused);
         more.disabled = false;
         if (restoreFocus && document.activeElement === document.body) {
@@ -97,9 +102,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     }
   }
 
-  function offerRetry(kind, before, throttled) {
-    pages.failed(kind);
-    showFeedback(notice, throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.', 'error');
+  function showClockStatus(warning) {
+    const message = [pages.appendError, warning].filter(Boolean).join(' ');
+    showFeedback(notice, message || listMessage(), message ? 'error' : 'info');
+  }
+
+  function offerRetry(kind, before, message) {
+    showFeedback(notice, message, 'error');
     more.textContent = 'Try again';
     more.hidden = false;
     more.onclick = () => load(kind, before);
@@ -116,10 +125,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       more.hidden = true;
       return showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
     }
-    if (pages.commit(kind, result)) return offerRetry(APPEND, next);
-    showFeedback(notice, listMessage(), 'empty');
+    pages.commit(kind, result);
+    if (pages.appendError) return offerRetry(APPEND, next, pages.appendError);
     if (!next && more.matches(':focus')) focusFilter();
     more.hidden = !next;
+    showFeedback(notice, listMessage(), 'empty');
     more.textContent = 'Load more';
     more.onclick = next && (() => load(APPEND, next));
   }
@@ -131,8 +141,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   async function readPage(before, request) {
     const start = clock.performance.now();
     const response = await read(before, status, request.pageSignal());
-    // Approximate the database observation between send and arrival of the headers.
-    const midpoint = (start + clock.performance.now()) / 2;
+    const received = clock.performance.now();
     if (!request.current()) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
     if (response.status === 429) requests.throttle(request, response);
@@ -142,8 +151,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
     page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
-    if (!Number.isFinite(timestamp)) throw new Error();
-    serverOffset = Math.max(serverOffset, timestamp - midpoint);
+    deadlines.server.observe(timestamp, start, received);
     return page;
   }
 
@@ -216,14 +224,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         row.remove();
         onDeleted(item.code);
         showFeedback(notice, message);
-        if (!list.children.length && !more.hidden) more.click();
-        refreshExpiries();
+        if (!hasVisibleLinks() && !more.hidden) more.click();
+        deadlines.refresh();
       },
       onUpdated(updated) {
         validateListItem(updated);
         if (action === 'expiry') {
           onExpiryChanged(updated);
-          if (!row.isConnected || needsRefilter()) {
+          if (!row.isConnected || row.hidden || needsRefilter()) {
             queueMicrotask(focusFilter);
             return selectStatus(status);
           }
@@ -234,7 +242,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         const replacement = linkRow(updated);
         row.replaceWith(replacement);
         queueMicrotask(() => replacement.querySelector(action === 'title' ? '.rename' : '.expiry').focus());
-        refreshExpiries();
+        deadlines.refresh();
       }
     });
   }
@@ -243,34 +251,12 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     return status === 'expired' || status === 'expiring-soon';
   }
 
-  function activeOnly() {
-    return status === 'active' || status === 'expiring-soon';
+  function hasVisibleLinks() {
+    return list.querySelector('li:not([hidden])') !== null;
   }
 
-  function refreshExpiries() {
-    let next = Infinity;
-    const now = serverOffset + clock.performance.now();
-    for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
-      const deadline = Date.parse(row.dataset.expires);
-      if (status !== 'expired' && deadline > now) {
-        next = Math.min(next, deadline);
-        continue;
-      }
-      if (activeOnly()) {
-        if (row.matches(':focus-within')) focusFilter();
-        row.remove();
-        if (!list.children.length && notice.dataset.state !== 'error') {
-          showFeedback(notice, more.hidden ? listMessage() : 'Load more to see earlier links.', 'empty');
-        }
-        continue;
-      }
-      if (row.querySelector('a:focus, .copy:focus, .qr:focus')) row.querySelector('.expiry').focus();
-      row.classList.add('expired');
-      row.querySelector('a').removeAttribute('href');
-      row.querySelector('.copy').disabled = row.querySelector('.qr').disabled = true;
-      row.querySelector('.expiry span').textContent = 'Expired · Renew';
-    }
-    expiryTimer.schedule(clock.Date.now() + (next - now));
+  function updateVisibility() {
+    if (notice.dataset.state !== 'error') showFeedback(notice, listMessage(), 'empty');
   }
 
   return { show, hide };
