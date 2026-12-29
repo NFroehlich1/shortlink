@@ -163,34 +163,32 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 | My links | `GET /api/links` parameter | Links included |
 | --- | --- | --- |
-| All links | Omit `status` or use `status=all` | All of your links except deleted ones |
-| Active | `status=active` | Links without an expiry or with a future expiry |
-| Expiring soon | `status=expiring-soon` | Active links expiring in the next 168 hours, including the upper bound |
-| Expired | `status=expired` | Links at or past their expiry time |
+| All links | Omit `status` or use `status=all` | Your undeleted links |
+| Active | `status=active` | Permanent or unexpired links |
+| Expiring soon | `status=expiring-soon` | Active links with at most 168 hours left |
+| Expired | `status=expired` | At or past expiry |
 
-For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
+For the next page, pass `next` as `before` and keep `status`. Switching filters resets the cursor. Each response includes `serverTimeMillis` (Unix milliseconds) for expiry checks.
 
-Only the focused tab refreshes filters. Checks pause for one minute after success or failure. Editing pauses checks. Changing filters resets the cursor. Loading more keeps the filter and refresh deadline. Pages update three seconds apart. **Try again** retries the requested depth after a failed refresh.
+The focused tab waits a minute between checks and three seconds between pages. Editing pauses checks. **Try again** repeats a failed refresh.
 
 #### Testing status filters
 
-Run `./mvnw -Dtest=LinkStatusFilterIntegrationTest test` to check the expiry boundaries, owner isolation, invalid filters and pagination across tied creation times.
-
-See [Local health and metrics](#local-health-and-metrics) for setup. The `shortlink.list` timer measures lookups by the four valid filters. HTTP metrics record invalid filters by error code, omitting submitted values and cursors. Ten rate-limited responses across routes in five minutes trigger the `http_429` log and configured webhook.
+Run `./mvnw -Dtest=LinkStatusFilterIntegrationTest test` for owner isolation, expiry and pagination. [Local metrics](#local-health-and-metrics) expose filter timings and rejection counts without input values. Ten throttled requests in five minutes trigger the `http_429` log and configured webhook.
 
 ```sh
 curl -fsS "$metrics/shortlink.list?tag=filter:expiring-soon"
-curl -fsS "$metrics/http.server.requests?tag=uri:/api/links&tag=error_code:INVALID_LINK_STATUS"
+curl -fsS "$metrics/http.server.requests?tag=error_code:INVALID_LINK_STATUS"
 ```
 
-On PostgreSQL 17.12, seed one owner with 100,000 visible links. Run `ANALYZE short_links` and warm the first `expiring-soon` page. These are medians of three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` runs with an empty cursor and limit 21.
+We measured one owner’s 100,000 visible links on PostgreSQL 17.12. After `ANALYZE` and one warmup, we took the median of three `EXPLAIN ANALYZE` runs for the first `expiring-soon` page (limit 21).
 
 | Deadlines | Initial filter | V11 and explicit bounds |
 | --- | --- | --- |
 | All permanent | Parallel sequential scan, 3.244 ms | Owner and expiry index, 0.011 ms |
-| All expire in one hour | Owner and creation index, 0.050 ms | Same index, 0.010 ms |
+| All in one hour | Owner and creation index, 0.050 ms | Same index, 0.010 ms |
 
-When all 100,000 links had expired, the explicit lower bound used one index scan (0.012 ms) instead of two bitmap scans with V11 alone (0.023 ms). These warm reads exclude network time and write costs. V11 indexes only visible links with a deadline. Allow for a write lock during index creation on an existing table.
+For 100,000 expired links, V11 alone used two bitmap scans (0.023 ms). Explicit bounds used one index scan (0.012 ms). Timings exclude writes and network overhead. Creating the partial index can block writes.
 
 ### Expiry, deletion and QR codes
 

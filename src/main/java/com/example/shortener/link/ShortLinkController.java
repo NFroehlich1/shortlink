@@ -56,12 +56,12 @@ public class ShortLinkController {
 		return Map.of("publicBaseUrl", properties.publicBaseUrl());
 	}
 
-	record LinkPage(List<ShortLinkResponse> links, String next) {
+	record LinkPage(List<ShortLinkResponse> links, String next, long serverTimeMillis) {
 		static LinkPage from(List<ShortLink> rows) {
 			boolean hasMore = rows.size() > PAGE_SIZE;
 			var links = rows.stream().limit(PAGE_SIZE).map(ShortLinkResponse::from).toList();
 			String next = hasMore ? links.getLast().code() : null;
-			return new LinkPage(links, next);
+			return new LinkPage(links, next, System.currentTimeMillis());
 		}
 	}
 

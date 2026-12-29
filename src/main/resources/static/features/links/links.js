@@ -11,6 +11,14 @@ const pageSize = 20;
 // Space out background pages so they do not consume the account's entire management quota.
 const waitForQuota = () => new Promise(resolve => setTimeout(resolve, 3_000));
 
+function trackServerTime(timestamp, clock) {
+  if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
+  const wall = clock.Date.now();
+  const tick = clock.performance.now();
+  // Wall time covers sleep. Monotonic time survives a clock correction.
+  return () => timestamp + Math.max(clock.Date.now() - wall, clock.performance.now() - tick);
+}
+
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window, pause = waitForQuota } = adapters;
   const filters = library.querySelectorAll('#link-status button');
@@ -23,6 +31,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   let serverTime;
   let status = 'all';
   let requestedPages = 1;
+  let retryPending = false;
 
   library.querySelector('#new-link').onclick = onNewLink;
 
@@ -59,7 +68,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   async function run(kind, load, retry) {
     const request = requests.begin(kind);
     const restoreFocus = more === document.activeElement;
-    more.disabled = kind !== REFRESH || more.onclick === refreshPages;
+    more.disabled = kind !== REFRESH || retryPending;
     let outcome;
     try {
       outcome = await load(request);
@@ -70,6 +79,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!request.current()) return;
       const message = kind === REFRESH ? 'Refresh incomplete. Try again.' : 'Couldn’t load your links.';
       showFeedback(notice, request.throttled ? 'Too many requests. Try again later.' : message, 'error');
+      retryPending = true;
       more.textContent = 'Try again';
       more.hidden = false;
       more.onclick = retry;
@@ -111,17 +121,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (!request.current()) return;
     if (!Array.isArray(page.links) || page.links.length > pageSize ||
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
-    const timestamp = Date.parse(response.headers.get('Date'));
-    if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
-    const wall = clock.Date.now();
-    const tick = clock.performance.now();
-    // Some monotonic clocks pause during sleep. Use elapsed time, never the browser's absolute date.
-    serverTime = () => timestamp + Math.max(clock.Date.now() - wall, clock.performance.now() - tick);
+    serverTime = trackServerTime(page.serverTimeMillis, clock);
     return { rows: page.links.map(linkRow), next: page.next };
   }
 
   function showNextPage(next) {
     more.hidden = !next;
+    retryPending = false;
     more.textContent = 'Load more';
     more.onclick = next ? () => loadLinks(next) : null;
   }
@@ -138,7 +144,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       const page = await readPage(before, request);
       if (!page || !request.current()) return;
       list.append(...page.rows);
-      requestedPages = Math.max(requestedPages, Math.ceil(list.children.length / pageSize));
+      if (before) requestedPages++;
       showNextPage(page.next);
       return 'complete';
     }, () => loadLinks(before));
@@ -155,7 +161,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         if (!page || !request.current() || !requests.ready()) return SKIPPED;
         cursor = page.next;
         const last = !cursor || index + 1 === requestedPages;
-        replacePage(index * pageSize, page, last);
+        const changed = replacePage(list, index * pageSize, page.rows, last, focusFilter);
+        if (changed || last) showNextPage(cursor);
         refreshExpiries();
         if (last) {
           requestedPages = index + 1;
@@ -163,21 +170,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         }
       }
     }, refreshPages);
-  }
-
-  function replacePage(offset, { rows, next }, last) {
-    const end = offset + rows.length;
-    const same = rows.every((row, i) => row.isEqualNode(list.children[offset + i] ?? null));
-    if (same && (!last || list.children.length === end)) {
-      if (last) showNextPage(next);
-      return;
-    }
-    while (list.children.length > offset) {
-      if (list.lastElementChild.contains(document.activeElement)) focusFilter();
-      list.lastElementChild.remove();
-    }
-    list.append(...rows);
-    showNextPage(next);
   }
 
   function linkRow(item) {
@@ -195,11 +187,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     time.textContent = new Date(createdAt).toLocaleDateString('en', { dateStyle: 'medium' });
     time.title = 'Created ' + dateLabel(createdAt);
     if (expiresAt) row.dataset.expires = expiresAt;
+    row.dataset.code = code;
     row.querySelector('.expiry span').textContent = expiresAt ? 'Expires ' + dateLabel(expiresAt) : 'No expiry';
     const button = row.querySelector('.copy');
     button.setAttribute('aria-label', 'Copy link ' + code);
     button.onclick = () => copyWithFeedback(short, button, notice);
-    if (status === 'expired') markExpired(row);
     return row;
   }
 
@@ -254,20 +246,35 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     let next = Infinity;
     if (!serverTime) return expiryTimer.stop();
     const now = serverTime();
-    for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
+    for (const row of list.querySelectorAll('[data-expires]')) {
       const deadline = Date.parse(row.dataset.expires);
-      if (deadline > now) next = Math.min(next, deadline);
-      else markExpired(row);
+      const expired = status === 'expired' || deadline <= now;
+      if (!expired) next = Math.min(next, deadline);
+      if (row.classList.contains('expired') !== expired) setExpired(row, expired);
     }
     expiryTimer.schedule(Date.now() + (next - now));
   }
 
-  function markExpired(row) {
-    row.classList.add('expired');
-    row.querySelector('a').removeAttribute('href');
-    row.querySelector('.copy').disabled = row.querySelector('.qr').disabled = true;
-    row.querySelector('.expiry span').textContent = 'Expired · Renew';
-  }
-
   return { show, hide };
+}
+
+function setExpired(row, expired) {
+  row.classList.toggle('expired', expired);
+  const link = row.querySelector('a');
+  if (expired) link.removeAttribute('href');
+  else link.href = shortUrlFor(row.dataset.code);
+  row.querySelector('.copy').disabled = row.querySelector('.qr').disabled = expired;
+  row.querySelector('.expiry span').textContent = expired ? 'Expired · Renew' : 'Expires ' + dateLabel(row.dataset.expires);
+}
+
+function replacePage(list, offset, rows, last, focusFilter) {
+  const end = offset + rows.length;
+  const same = rows.every((row, i) => row.isEqualNode(list.children[offset + i] ?? null));
+  if (same && (!last || list.children.length === end)) return false;
+  while (list.children.length > offset) {
+    if (list.lastElementChild.contains(document.activeElement)) focusFilter();
+    list.lastElementChild.remove();
+  }
+  list.append(...rows);
+  return true;
 }

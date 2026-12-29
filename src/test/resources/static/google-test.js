@@ -131,10 +131,11 @@ async function testFilterClock() {
     if (fail && before) return new Response(null, { status: 503 });
     const links = before ? [link('last')] : first;
     const next = links.length === 20 ? links.at(-1).code : null;
-    return Response.json({ links, next }, { headers: { Date: new Date(server + now).toUTCString() } });
+    return Response.json({ links, next, serverTimeMillis: server + now });
   }
   const dialog = document.createElement('dialog');
-  const view = createLinkLibrary({}, { library, clock, read, dialog, pause: async () => {} });
+  const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
+  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog, pause: async () => {} });
   try {
     find('[value=expiring-soon]').click();
     await until(() => timer, library);
@@ -142,8 +143,9 @@ async function testFilterClock() {
     first = Array.from({ length: 20 }, (_, index) => link('code' + index));
     await timer.run();
     check(rows.length === 20 && !find('.copy').disabled, 'trust the server despite fast client clock');
+    find('.delete').click();
     await more.onclick();
-    check(timer.delay === 0 && rows.length === 21, 'pagination preserves overdue check');
+    check(timer.delay === 0 && rows.length === 20, 'pagination preserves overdue check');
     first.unshift(link('new'));
     first.pop();
     fail = true;
@@ -175,6 +177,9 @@ async function testFilterClock() {
     wall += 31_000;
     window.dispatchEvent(new Event('focus'));
     check(find('.copy').disabled, 'wake from sleep with a paused monotonic clock');
+    wall = 0;
+    window.dispatchEvent(new Event('focus'));
+    check(!find('.copy').disabled && find('a').hasAttribute('href'), 'correcting the clock restores actions');
     fail = true;
     await more.onclick();
     check(!more.hidden && find('.copy').disabled, 'retained rows expire on failed pagination');
