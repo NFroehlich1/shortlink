@@ -19,14 +19,17 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	void filtersOnlyTheOwnersVisibleLinksAndReevaluatesRenewals() throws Exception {
 		var otherOwner = testLinks.registerOwner("another-owner");
 		jdbc.sql("""
-				INSERT INTO short_links (owner_id, code, target_url, expires_at) VALUES
-				(:owner, 'permanent', 'https://example.org/permanent', NULL),
-				(:owner, 'soon', 'https://example.org/soon', now() + INTERVAL '1 hour'),
-				(:owner, 'later', 'https://example.org/later', now() + INTERVAL '8 days'),
-				(:owner, 'past', 'https://example.org/past', now() - INTERVAL '1 hour'),
-				(:owner, 'removed', 'https://example.org/removed', NULL),
-				(:other, 'private', 'https://example.org/private', now() + INTERVAL '1 hour'),
-				(:other, 'old', 'https://example.org/old', now() - INTERVAL '1 hour')
+				INSERT INTO short_links (owner_id, code, target_url, expires_at)
+				SELECT owner_id, code, 'https://example.org/' || code, now() + lifetime
+				FROM (VALUES
+				    (:owner, 'permanent', NULL),
+				    (:owner, 'soon', INTERVAL '1 hour'),
+				    (:owner, 'later', INTERVAL '8 days'),
+				    (:owner, 'past', INTERVAL '-1 hour'),
+				    (:owner, 'removed', NULL),
+				    (:other, 'private', INTERVAL '1 hour'),
+				    (:other, 'old', INTERVAL '-1 hour')
+				) AS links(owner_id, code, lifetime)
 				""").param("owner", ownerId).param("other", otherOwner).update();
 		testLinks.delete("removed");
 
@@ -78,7 +81,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	@Transactional
 	void includesExactlySevenDaysButExcludesTheInstantOfExpiry(@Autowired ShortLinkRepository repository) {
 		startDaylightSavingInThreeDays();
-		// The view and the filter share a statement clock, avoiding a race at both boundaries.
+		// The view and filter share the exact statement time.
 		jdbc.sql("""
 				CREATE TEMP VIEW short_links AS
 				SELECT users.id AS owner_id, code, 'https://example.org/' AS target_url, NULL::text AS title,
@@ -99,7 +102,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 				.extracting(link -> link.code().value()).containsExactly("now");
 	}
 
-	// Put a daylight-saving jump three days from today so the real statement clock crosses it on every run.
+	// POSIX transition days start at zero.
 	private void startDaylightSavingInThreeDays() {
 		int transitionDay = jdbc.sql("""
 				SELECT EXTRACT(DOY FROM (now() AT TIME ZONE 'UTC' + INTERVAL '3 days'))::int - 1

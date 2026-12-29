@@ -173,10 +173,9 @@ class ShortLinkRepository {
 	List<ShortLink> findRecentLinks(UUID owner, LinkStatusFilter filter, ShortCode before, int limit) {
 		return jdbc.sql("""
 				SELECT code, target_url, created_at, expires_at, title FROM short_links
-				WHERE owner_id = :owner AND %s
-				  AND (:before = '' OR (created_at, code) < (
-				      SELECT created_at, code FROM short_links WHERE code = :before AND owner_id = :owner
-				  ))
+				WHERE owner_id = :owner AND %s AND (:before = '' OR (created_at, code) < (
+				    SELECT created_at, code FROM short_links WHERE code = :before AND owner_id = :owner
+				))
 				ORDER BY created_at DESC, code DESC LIMIT :limit
 				""".formatted(statusCondition(filter)))
 				.param("owner", owner).param("before", before == null ? "" : before.value()).param("limit", limit)

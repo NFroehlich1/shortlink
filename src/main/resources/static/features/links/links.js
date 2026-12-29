@@ -8,16 +8,8 @@ import { isValidCode, validateLink } from './linkValidation.js';
 import { APPEND, REFRESH, SKIPPED, createPageRequests } from './pageRequests.js';
 
 const pageSize = 20;
-// Space out background pages so they do not consume the account's entire management quota.
+// Leave management quota for interactive requests.
 const waitForQuota = () => new Promise(resolve => setTimeout(resolve, 3_000));
-
-function trackServerTime(timestamp, clock) {
-  if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
-  const wall = clock.Date.now();
-  const tick = clock.performance.now();
-  // Wall time covers sleep. Monotonic time survives a clock correction.
-  return () => timestamp + Math.max(clock.Date.now() - wall, clock.performance.now() - tick);
-}
 
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window, pause = waitForQuota } = adapters;
@@ -27,11 +19,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const notice = library.querySelector('#library-message');
   const manage = adapters.dialog ?? document.querySelector('#manage');
   const expiryTimer = createExpiryTimer(refreshExpiries);
-  const requests = createPageRequests(refreshPages, manage, clock);
-  let serverTime;
+  const requests = createPageRequests(() => load(REFRESH), manage, clock);
+  const records = new WeakMap();
+  let serverOffset;
   let status = 'all';
   let requestedPages = 1;
-  let retryPending = false;
 
   library.querySelector('#new-link').onclick = onNewLink;
 
@@ -45,7 +37,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function selectStatus(value) {
-    window.addEventListener('focus', refreshExpiries);
     status = value;
     for (const button of filters) button.setAttribute('aria-pressed', button.value === status);
     loadLinks();
@@ -56,7 +47,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function hide() {
-    window.removeEventListener('focus', refreshExpiries);
     requests.cancel();
     expiryTimer.stop();
     list.replaceChildren();
@@ -65,27 +55,41 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     library.hidden = more.hidden = true;
   }
 
-  async function run(kind, load, retry) {
+  function loadLinks() {
+    expiryTimer.stop();
+    list.replaceChildren();
+    more.hidden = true;
+    requestedPages = 1;
+    return load('initial');
+  }
+
+  async function load(kind, before) {
     const request = requests.begin(kind);
     const restoreFocus = more === document.activeElement;
-    more.disabled = kind !== REFRESH || retryPending;
-    let outcome;
+    if (kind !== REFRESH) {
+      more.disabled = true;
+      showFeedback(notice, 'Loading links…', 'loading');
+    }
+    let outcome = SKIPPED;
     try {
-      outcome = await load(request);
-      if (request.current() && outcome === 'complete') {
-        showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
-      }
+      const result = await readPages(request, before);
+      if (!result || !request.readable()) return;
+      if (kind === APPEND) list.append(...result.links.map(linkRow));
+      else render(result.links);
+      showNextPage(result.next, result.depth);
+      showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
+      outcome = 'complete';
     } catch {
       if (!request.current()) return;
+      outcome = 'failed';
       const message = kind === REFRESH ? 'Refresh incomplete. Try again.' : 'Couldn’t load your links.';
       showFeedback(notice, request.throttled ? 'Too many requests. Try again later.' : message, 'error');
-      retryPending = true;
       more.textContent = 'Try again';
       more.hidden = false;
-      more.onclick = retry;
+      more.onclick = () => load(kind, before);
     } finally {
       if (request.current()) {
-        if (status !== 'all') requests.finish(request, outcome);
+        requests.finish(request, outcome);
         refreshExpiries();
         more.disabled = false;
         if (restoreFocus && document.activeElement === document.body) {
@@ -93,6 +97,33 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
           else more.focus();
         }
       }
+    }
+  }
+
+  // Retries keep the requested depth until a complete response arrives.
+  function showNextPage(next, depth) {
+    requestedPages = depth;
+    if (!next && document.activeElement === more) focusFilter();
+    more.hidden = !next;
+    more.textContent = 'Load more';
+    more.onclick = next && (() => {
+      requestedPages = depth + 1;
+      return load(APPEND, next);
+    });
+  }
+
+  // Commit all pages together so Load more always uses the visible cursor.
+  async function readPages(request, before) {
+    const links = [];
+    let depth = before ? requestedPages : 1;
+    while (request.readable()) {
+      const page = await readPage(before, request);
+      if (!page || !request.readable()) return;
+      links.push(...page.links);
+      if (!page.next || depth === requestedPages) return { links, next: page.next, depth };
+      before = page.next;
+      depth++;
+      await pause();
     }
   }
 
@@ -121,55 +152,27 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (!request.current()) return;
     if (!Array.isArray(page.links) || page.links.length > pageSize ||
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
-    serverTime = trackServerTime(page.serverTimeMillis, clock);
-    return { rows: page.links.map(linkRow), next: page.next };
+    if (!Number.isFinite(page.serverTimeMillis)) throw new Error();
+    serverOffset = page.serverTimeMillis - clock.performance.now();
+    if (!before) refreshExpiries();
+    return page;
   }
 
-  function showNextPage(next) {
-    more.hidden = !next;
-    retryPending = false;
-    more.textContent = 'Load more';
-    more.onclick = next ? () => loadLinks(next) : null;
-  }
-
-  function loadLinks(before = '') {
-    if (!before) {
-      expiryTimer.stop();
-      list.replaceChildren();
-      more.hidden = true;
-      requestedPages = 1;
+  function render(links) {
+    const previous = new Map(Array.from(list.children, row => [row.dataset.code, row]));
+    const rows = links.map(link => {
+      const row = previous.get(link.code);
+      return row && records.get(row) === JSON.stringify(link) ? row : linkRow(link);
+    });
+    if (rows.length === list.children.length && rows.every((row, i) => row === list.children[i])) return;
+    const focused = list.querySelector('li:focus-within');
+    const action = focused?.querySelector(':focus')?.classList[0];
+    list.replaceChildren(...rows);
+    if (focused) {
+      const row = rows.find(row => row.dataset.code === focused.dataset.code);
+      if (row) row.querySelector(action ? '.' + action : 'a').focus({ preventScroll: true });
+      else focusFilter();
     }
-    showFeedback(notice, 'Loading links…', 'loading');
-    return run(before ? APPEND : 'initial', async request => {
-      const page = await readPage(before, request);
-      if (!page || !request.current()) return;
-      list.append(...page.rows);
-      if (before) requestedPages++;
-      showNextPage(page.next);
-      return 'complete';
-    }, () => loadLinks(before));
-  }
-
-  // A changed page invalidates every cursor after it. Keep the requested depth across failed retries.
-  function refreshPages() {
-    return run(REFRESH, async request => {
-      let cursor = '';
-      for (let index = 0; index < requestedPages; index++) {
-        if (index) await pause();
-        if (!request.current() || !requests.ready()) return SKIPPED;
-        const page = await readPage(cursor, request);
-        if (!page || !request.current() || !requests.ready()) return SKIPPED;
-        cursor = page.next;
-        const last = !cursor || index + 1 === requestedPages;
-        const changed = replacePage(list, index * pageSize, page.rows, last, focusFilter);
-        if (changed || last) showNextPage(cursor);
-        refreshExpiries();
-        if (last) {
-          requestedPages = index + 1;
-          return 'complete';
-        }
-      }
-    }, refreshPages);
   }
 
   function linkRow(item) {
@@ -188,6 +191,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     time.title = 'Created ' + dateLabel(createdAt);
     if (expiresAt) row.dataset.expires = expiresAt;
     row.dataset.code = code;
+    records.set(row, JSON.stringify(item));
     row.querySelector('.expiry span').textContent = expiresAt ? 'Expires ' + dateLabel(expiresAt) : 'No expiry';
     const button = row.querySelector('.copy');
     button.setAttribute('aria-label', 'Copy link ' + code);
@@ -211,7 +215,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function openAction(action, item, row) {
-    if (requests.pauseForEdit()) more.disabled = false;
+    requests.pauseForEdit();
     actions.open(action, item, {
       renewing: row.classList.contains('expired'),
       onRemoved(message) {
@@ -244,8 +248,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   function refreshExpiries() {
     // Deadlines disable actions locally. Only the server changes filter membership.
     let next = Infinity;
-    if (!serverTime) return expiryTimer.stop();
-    const now = serverTime();
+    const now = serverOffset + clock.performance.now();
     for (const row of list.querySelectorAll('[data-expires]')) {
       const deadline = Date.parse(row.dataset.expires);
       const expired = status === 'expired' || deadline <= now;
@@ -265,16 +268,4 @@ function setExpired(row, expired) {
   else link.href = shortUrlFor(row.dataset.code);
   row.querySelector('.copy').disabled = row.querySelector('.qr').disabled = expired;
   row.querySelector('.expiry span').textContent = expired ? 'Expired · Renew' : 'Expires ' + dateLabel(row.dataset.expires);
-}
-
-function replacePage(list, offset, rows, last, focusFilter) {
-  const end = offset + rows.length;
-  const same = rows.every((row, i) => row.isEqualNode(list.children[offset + i] ?? null));
-  if (same && (!last || list.children.length === end)) return false;
-  while (list.children.length > offset) {
-    if (list.lastElementChild.contains(document.activeElement)) focusFilter();
-    list.lastElementChild.remove();
-  }
-  list.append(...rows);
-  return true;
 }

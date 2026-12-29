@@ -3,7 +3,6 @@ package com.example.shortener.link;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -68,7 +67,7 @@ class ObservabilityIntegrationTest extends GoogleLoginTestSupport {
 			checkCount("GET", "/api/links", "400", "INVALID_LINK_STATUS", 1);
 			var lookup = meters.get("shortlink.list").tag("filter", "expiring-soon").timer();
 			assertThat(lookup.count()).isOne();
-			assertThat(lookup.totalTime(TimeUnit.NANOSECONDS)).isPositive();
+			assertThat(lookup.totalTime(lookup.baseTimeUnit())).isPositive();
 		});
 		assertThat(management.get("/actuator/metrics/http.server.requests").body())
 				.contains("INVALID_LINK_STATUS").doesNotContain("private-filter");

@@ -77,7 +77,9 @@ The [API guide](docs/development.md#check-the-api) covers input limits, permissi
 
 ## Manage links
 
-Open [**My links**](docs/development.md#filter-links-by-expiry) and select **Expiring soon** to see which links expire in the next seven days. Use **Expired** to find links to renew. You can also edit a private title or download a QR code for an active link. Deleting a link permanently reserves its alias so an old QR code cannot point to a new destination.
+Open **My links** to edit a private title, renew an expired link or download a QR code. Deleting a link permanently reserves its alias so an old QR code cannot point to a new destination.
+
+[Filter by expiry](docs/development.md#filter-links-by-expiry) to find links that need renewal.
 
 <details>
 <summary>View a personal link library</summary>

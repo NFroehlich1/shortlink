@@ -161,34 +161,25 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 ### Filter links by expiry
 
-| My links | `GET /api/links` parameter | Links included |
-| --- | --- | --- |
-| All links | Omit `status` or use `status=all` | Your undeleted links |
-| Active | `status=active` | Permanent or unexpired links |
-| Expiring soon | `status=expiring-soon` | Active links with at most 168 hours left |
-| Expired | `status=expired` | At or past expiry |
+`GET /api/links` accepts one `status` value.
 
-For the next page, pass `next` as `before` and keep `status`. Switching filters resets the cursor. Each response includes `serverTimeMillis` (Unix milliseconds) for expiry checks.
+- `all` (default) includes all your undeleted links.
+- `active` includes permanent and unexpired links.
+- `expiring-soon` means more than zero and at most 168 hours left.
+- `expired` includes the exact deadline.
 
-The focused tab waits a minute between checks and three seconds between pages. Editing pauses checks. **Try again** repeats a failed refresh.
+Keep `status` and pass `next` as `before`. Switching filters starts over. Expiry uses `serverTimeMillis` (Unix ms).
+The focused library rechecks after a minute, spacing pages three seconds apart. Editing pauses checks. **Try again** retries immediately.
 
-#### Testing status filters
+[Metrics](#local-health-and-metrics) include `shortlink.list` by filter and `http.server.requests` by error code. Ten throttled requests in five minutes trigger the `http_429` log and configured webhook.
 
-Run `./mvnw -Dtest=LinkStatusFilterIntegrationTest test` for owner isolation, expiry and pagination. [Local metrics](#local-health-and-metrics) expose filter timings and rejection counts without input values. Ten throttled requests in five minutes trigger the `http_429` log and configured webhook.
+PostgreSQL 17.12, 100,000 links per owner, first `expiring-soon` page (limit 21). Median of three warm `EXPLAIN ANALYZE` runs before and after V11 with explicit bounds.
 
-```sh
-curl -fsS "$metrics/shortlink.list?tag=filter:expiring-soon"
-curl -fsS "$metrics/http.server.requests?tag=error_code:INVALID_LINK_STATUS"
-```
+- Permanent links, parallel scan to expiry index, 3.244 to 0.011 ms.
+- All due in one hour, creation index both times, 0.050 to 0.010 ms.
+- All expired, V11 alone used two bitmap scans (0.023 ms), explicit bounds one index scan (0.012 ms).
 
-We measured one owner’s 100,000 visible links on PostgreSQL 17.12. After `ANALYZE` and one warmup, we took the median of three `EXPLAIN ANALYZE` runs for the first `expiring-soon` page (limit 21).
-
-| Deadlines | Initial filter | V11 and explicit bounds |
-| --- | --- | --- |
-| All permanent | Parallel sequential scan, 3.244 ms | Owner and expiry index, 0.011 ms |
-| All in one hour | Owner and creation index, 0.050 ms | Same index, 0.010 ms |
-
-For 100,000 expired links, V11 alone used two bitmap scans (0.023 ms). Explicit bounds used one index scan (0.012 ms). Timings exclude writes and network overhead. Creating the partial index can block writes.
+Index creation may block writes.
 
 ### Expiry, deletion and QR codes
 

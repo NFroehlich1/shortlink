@@ -14,7 +14,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class ShortLinkService {
 
-	private static final String LIST_TIMER = "shortlink.list";
 	private static final int MAX_GENERATION_ATTEMPTS = 5;
 
 	private final TargetUrlValidator targetUrlValidator;
@@ -30,7 +29,7 @@ public class ShortLinkService {
 		this.codeGenerator = codeGenerator;
 		this.repository = repository;
 		for (var filter : LinkStatusFilter.values()) {
-			listTimers.put(filter, meters.timer(LIST_TIMER, "filter", filter.parameter()));
+			listTimers.put(filter, meters.timer(MetricNames.LIST_TIMER, "filter", filter.parameter()));
 		}
 		codeCollisions = meters.counter(MetricNames.CODE_COLLISIONS);
 		redirectLookups = new RedirectLookups(repository::findTargetByCode, meters.counter(MetricNames.SHARED_LOOKUPS));

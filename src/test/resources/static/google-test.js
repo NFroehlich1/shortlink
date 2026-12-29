@@ -101,6 +101,7 @@ async function testStatusFilters() {
 async function testFilterClock() {
   const { createLinkLibrary } = await import('/features/links/links.js');
   const library = $('#library').cloneNode(true);
+  document.body.append(library);
   const find = selector => library.querySelector(selector);
   const more = find('#more');
   const notice = find('#library-message');
@@ -108,39 +109,43 @@ async function testFilterClock() {
   let now = 0;
   let wall = 0;
   let timer;
-  const resumed = Promise.withResolvers();
   const clock = {
     performance: { now: () => now },
     Date: { now: () => wall },
     setTimeout(run, delay) {
       timer = { run, delay };
-      clock.onSchedule?.();
       return timer;
     },
     clearTimeout(id) { if (id === timer) timer = null; }
   };
-  const server = Date.UTC(2020, 0, 1);
+  let server = Date.UTC(2020, 0, 1);
   const link = code => ({ code, targetUrl: 'https://example.org/', createdAt: new Date(server),
     expiresAt: new Date(server + 120_000) });
+  const batch = prefix => Array.from({ length: 20 }, (_, i) => link(prefix + i));
   let first = [];
+  let second = [link('last')];
+  let interrupt;
+  let reads = 0;
   let fail = false;
   let signal;
   async function read(before, status, current) {
     signal = current;
     if (before) now += 61_000;
     if (fail && before) return new Response(null, { status: 503 });
-    const links = before ? [link('last')] : first;
+    reads++;
+    let links = first;
+    if (before) links = before === 'b19' ? batch('c') : second;
     const next = links.length === 20 ? links.at(-1).code : null;
     return Response.json({ links, next, serverTimeMillis: server + now });
   }
   const dialog = document.createElement('dialog');
   const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
-  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog, pause: async () => {} });
+  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog, pause: () => interrupt?.() });
   try {
     find('[value=expiring-soon]').click();
     await until(() => timer, library);
     check(notice.dataset.state === 'empty', 'empty window schedules refresh');
-    first = Array.from({ length: 20 }, (_, index) => link('code' + index));
+    first = batch('code');
     await timer.run();
     check(rows.length === 20 && !find('.copy').disabled, 'trust the server despite fast client clock');
     find('.delete').click();
@@ -161,30 +166,53 @@ async function testFilterClock() {
     dialog.open = true;
     paused.run();
     check(timer === paused && rows.length === 21, 'editing pauses scheduled requests');
-    clock.onSchedule = resumed.resolve;
+    second = batch('b');
     dialog.open = false;
     dialog.dispatchEvent(new Event('close'));
-    await resumed.promise;
-    check(timer !== paused, 'closing the dialog resumes checks');
+    await until(() => timer && timer !== paused, library);
+    check(rows.length === 40, 'close resumes refresh');
+    const row = rows[0];
+    const rename = find('.rename');
+    rename.focus();
+    await timer.run();
+    check(row === rows[0] && row.matches('.expired') && rename.matches(':focus'), 'retain expired row and focus');
+    first[0].title = 'Updated';
+    fail = true;
+    interrupt = () => more.onclick();
+    await timer.run();
+    check(rows.length === 40 && more.textContent === 'Try again', 'failed append preserves visible pages');
+    interrupt = null;
+    fail = false;
+    reads = 0;
+    await timer.run();
+    check(rows.length === 60 && reads === 3 && find('.rename').matches(':focus'), 'retry requested depth and focus');
     const pending = timer.run();
     const cancelled = signal;
     first[0].expiresAt = new Date(server + now + 30_000);
     find('[value=all]').click();
     await pending;
-    check(!timer && cancelled.aborted, 'switching filters cancels timer and request');
+    check(cancelled.aborted, 'switching filters cancels request');
     await until(() => !more.disabled, library);
     check(!find('.copy').disabled, 'active before pagination');
-    wall += 31_000;
-    window.dispatchEvent(new Event('focus'));
-    check(find('.copy').disabled, 'wake from sleep with a paused monotonic clock');
-    wall = 0;
-    window.dispatchEvent(new Event('focus'));
-    check(!find('.copy').disabled && find('a').hasAttribute('href'), 'correcting the clock restores actions');
+    async function wake() {
+      wall += 31_000;
+      window.dispatchEvent(new Event('focus'));
+      await until(() => timer, library);
+    }
+    await wake();
+    check(!find('.copy').disabled, 'clock jump keeps valid links');
+    server += 31_000;
+    await wake();
+    check(find('.copy').disabled, 'server confirms expiry after sleep');
+    first[0].expiresAt = new Date(server + now + 30_000);
+    await timer.run();
+    check(!find('.copy').disabled, 'renewal restores actions');
     fail = true;
     await more.onclick();
     check(!more.hidden && find('.copy').disabled, 'retained rows expire on failed pagination');
   } finally {
     view.hide();
+    library.remove();
   }
 }
 

@@ -25,7 +25,7 @@ class SharedDefinitionsTest {
 
 	@Test
 	void sharedMetricNamesBelongToMetricNames() throws IOException {
-		var names = Set.of(MetricNames.CODE_COLLISIONS, MetricNames.SHARED_LOOKUPS,
+		var names = Set.of(MetricNames.LIST_TIMER, MetricNames.CODE_COLLISIONS, MetricNames.SHARED_LOOKUPS,
 				MetricNames.HTTP_REQUESTS, MetricNames.ERROR_CODE_TAG, MetricNames.FAILED_LOGINS);
 		checkForCopies(APPLICATION, MetricNames.class, names::contains);
 	}

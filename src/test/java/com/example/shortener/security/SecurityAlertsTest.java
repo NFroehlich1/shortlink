@@ -110,8 +110,7 @@ class SecurityAlertsTest {
 		invalid.record(Duration.ofMillis(1));
 		alerts.checkLastFiveMinutes();
 		assertThat(received).isEmpty();
-		var rejected = meters.timer("http.server.requests", "uri", "/api/links", "status", "429");
-		for (int request = 0; request < 10; request++) rejected.record(Duration.ofMillis(1));
+		recordResponses("429", 10);
 		alerts.checkLastFiveMinutes();
 		assertNotice("http_429", "FIRING", 10, 10);
 		assertThat(logs.getAll()).contains("http_429", "FIRING").doesNotContain("private-hook");
