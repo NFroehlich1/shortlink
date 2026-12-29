@@ -66,6 +66,14 @@ public class ShortLinkController {
 		}
 	}
 
+	/**
+	 * Lists the signed-in owner's undeleted links, newest first. Each page evaluates
+	 * status at its own database time, returned as serverTimeMillis (Unix milliseconds).
+	 * Active includes permanent links and the expiring-soon subset, whose deadlines
+	 * are strictly in the future and at most 168 hours away. Expired includes the
+	 * exact deadline. Pass next as the exclusive before cursor with the same filter.
+	 * Restart without before to see newly matching links above the cursor.
+	 */
 	@GetMapping(ApiRoutes.LINKS)
 	ResponseEntity<LinkPage> listRecentLinks(HttpServletRequest request,
 			@RequestParam(defaultValue = "") String before, @RequestParam(required = false) String status) {

@@ -1,26 +1,11 @@
-import { readJson } from '../../core/http.js';
 import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
-import { listLinks, PageReadError, shortUrlFor } from './linkApi.js';
+import { listLinks, PageReadError, readLinkPage, shortUrlFor, validateListItem } from './linkApi.js';
 import { createPageFeedback } from './pageFeedback.js';
 import { createLinkDeadlines } from './linkDeadlines.js';
 import { destinationLabel, displayShortUrl } from './linkDisplay.js';
-import { validateLink } from './linkValidation.js';
 import { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createPageRequests } from './pageRequests.js';
-
-const pageSize = 20;
-
-function validateListItem(item) {
-  try {
-    validateLink(item);
-  } catch {
-    throw new PageReadError();
-  }
-  const { targetUrl, title, createdAt } = item;
-  if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
-  if (!Number.isFinite(Date.parse(createdAt))) throw new PageReadError();
-}
 
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
@@ -29,7 +14,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const list = find('#links');
   const more = find('#more');
   const notice = find('#library-message');
-  const feedback = createPageFeedback(notice, more, load, listMessage);
+  const feedback = createPageFeedback(notice, more, load, listMessage, () => pages.paused);
   const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility);
   const dialog = adapters.dialog ?? document.querySelector('#manage');
   const requests = createPageRequests(() => load(REFRESH), dialog, clock);
@@ -47,7 +32,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function listMessage() {
-    if (pages.paused) return 'Updates paused. Reselect a filter to refresh.';
+    if (pages.paused) return '';
     if (hasVisibleLinks()) return '';
     if (!more.hidden) return 'Load more to see earlier links.';
     return status === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
@@ -77,6 +62,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     const restoreFocus = more.matches(':focus');
     const clockOnly = kind === REFRESH && pages.paused;
     if (kind !== REFRESH || retry) feedback.loading();
+    let stage = 'read';
     let outcome;
     try {
       if (request.throttled) {
@@ -84,17 +70,21 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         return feedback.failed(kind, before, true);
       }
       const result = await pages.read(request, before, readPage);
-      if (!result || !request.readable()) return;
+      if (!result || !request.readable()) {
+        if (request.current()) feedback.cancelLoading();
+        return;
+      }
+      stage = 'render';
       // A rejected page must not change expiry times on the current list.
-      for (const { timestamp, start, received, wall } of result.samples) {
-        deadlines.server.observe(timestamp, start, received, wall);
+      for (const { timestamp, start, received } of result.samples) {
+        deadlines.server.observe(timestamp, start, received);
       }
       if (clockOnly) feedback.clockChanged();
       else display(result, kind);
       outcome = COMPLETE;
     } catch (error) {
       if (!request.current()) return;
-      if (!(error instanceof PageReadError)) return reportDisplayFailure(error);
+      if (!(error instanceof PageReadError)) return reportDisplayFailure(stage, error);
       outcome = FAILED;
       if (clockOnly) feedback.clockChanged('Expiry times may be stale. Retrying…');
       else feedback.failed(kind, before, request.throttled);
@@ -105,9 +95,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function finishLoad(request, outcome, restoreFocus) {
     try {
-      deadlines.refresh();
+      if (outcome === COMPLETE) deadlines.refresh();
+      else deadlines.advance();
     } catch (error) {
-      return reportDisplayFailure(error);
+      return reportDisplayFailure('deadlines', error);
     } finally {
       more.disabled = false;
       if (request.current()) requests.finish(request, outcome, pages.paused);
@@ -118,8 +109,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     }
   }
 
-  function reportDisplayFailure(error) {
-    console.error('Link display failed', error instanceof TypeError ? 'TypeError' : 'Unexpected error');
+  function reportDisplayFailure(stage, error) {
+    console.error('Link display failed', stage, error instanceof TypeError ? 'TypeError' : 'Unexpected error');
     requests.cancel();
     deadlines.reset();
     more.disabled = false;
@@ -144,18 +135,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     const start = clock.performance.now();
     const response = await read(before, status, request.pageSignal());
     const received = clock.performance.now();
-    const wall = clock.Date.now();
     if (!request.current()) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
     if (response.status === 429) requests.throttle(request, response);
-    const page = await readJson(response, 200).catch(() => { throw new PageReadError(); });
-    if (!request.current()) return;
-    if (!Array.isArray(page?.links) || page.links.length > pageSize) throw new PageReadError();
-    if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
-    page.links.forEach(validateListItem);
-    const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
-    if (!Number.isFinite(timestamp)) throw new PageReadError();
-    return { links: page.links, next: page.next, sample: { timestamp, start, received, wall } };
+    const { links, next, timestamp } = await readLinkPage(response, before, status);
+    return { links, next, sample: { timestamp, start, received } };
   }
 
   function linkRow(item) {
@@ -196,7 +180,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function openAction(action, item, row) {
-    requests.pauseForEdit();
+    if (requests.pauseForEdit()) feedback.cancelLoading();
     actions.open(action, item, {
       renewing: row.classList.contains('expired'),
       onRemoved(message) {
@@ -246,11 +230,12 @@ function render(list, links, records, linkRow, focusFilter) {
   });
   if (rows.length === list.children.length && rows.every((row, i) => row === list.children[i])) return;
   const focused = list.querySelector('li:focus-within');
-  const action = focused?.querySelector(':focus')?.classList[0];
+  const action = focused?.querySelector(':focus')?.dataset.action;
   list.replaceChildren(...rows);
   if (focused) {
     const row = rows.find(row => row.dataset.code === focused.dataset.code);
-    if (row) row.querySelector(action ? '.' + action : 'a').focus();
+    const control = row?.querySelector('[data-action="' + action + '"]');
+    if (control && !row.hidden) control.focus();
     else focusFilter();
   }
 }

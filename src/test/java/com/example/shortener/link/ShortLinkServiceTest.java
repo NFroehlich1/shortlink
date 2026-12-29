@@ -3,6 +3,7 @@ package com.example.shortener.link;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,6 +34,16 @@ class ShortLinkServiceTest {
 	private final ShortLinkRepository repository = mock(ShortLinkRepository.class);
 	private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 	private final ShortLinkService service = new ShortLinkService(new TargetUrlValidator(), generator, repository, meters);
+
+	@Test
+	void snapshotPreservesTheOriginalRows() {
+		var link = new ShortLink(FREE, TARGET, Instant.EPOCH, null, LinkTitle.UNTITLED);
+		var rows = new ArrayList<>(List.of(link));
+		var snapshot = new LinkSnapshot(rows, Instant.EPOCH);
+		rows.clear();
+		assertThat(snapshot.links()).containsExactly(link);
+		assertThatThrownBy(() -> snapshot.links().clear()).isInstanceOf(UnsupportedOperationException.class);
+	}
 
 	@Test
 	void normalizesTitlesAndCountsUnicodeCodePoints() {

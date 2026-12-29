@@ -252,25 +252,25 @@
   <template id="link-row">
     <li>
       <div>
-        <button class="rename button" type="button">
+        <button data-action="rename" class="rename button" type="button">
           <span dir="auto"></span>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4"/>
           </svg>
         </button>
-        <a target="_blank" rel="noopener noreferrer"></a>
+        <a data-action="open" target="_blank" rel="noopener noreferrer"></a>
         <small></small>
         <div class="metadata">
           <time></time>
-          <button class="expiry button" type="button" title="Change expiry">
+          <button data-action="expiry" class="expiry button" type="button" title="Change expiry">
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clock-icon"/></svg><span></span>
           </button>
         </div>
       </div>
       <div class="actions">
-        <button class="copy button button--outline" type="button">Copy</button>
-        <button class="qr button button--outline" type="button" title="Show QR code"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#qr-icon"/></svg></button>
-        <button class="delete button button--outline" type="button" title="Delete link"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#trash-icon"/></svg></button>
+        <button data-action="copy" class="copy button button--outline" type="button">Copy</button>
+        <button data-action="qr" class="qr button button--outline" type="button" title="Show QR code"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#qr-icon"/></svg></button>
+        <button data-action="delete" class="delete button button--outline" type="button" title="Delete link"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#trash-icon"/></svg></button>
       </div>
     </li>
   </template>

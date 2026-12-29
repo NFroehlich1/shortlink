@@ -1,8 +1,9 @@
 import { request, readJson } from '../../core/http.js';
 import { urlError } from '../../shared/webUrl.js';
-import { validateLink } from './linkValidation.js';
+import { isTimestamp, validateLink } from './linkValidation.js';
 
 const availabilityCheckDelayMillis = 450;
+const pageSize = 20;
 
 let publicOrigin;
 
@@ -47,6 +48,27 @@ export async function listLinks(before, status = 'all', signal) {
   const params = query.toString();
   const path = params ? '/api/links?' + params : '/api/links';
   return request(path, { credentials: 'same-origin', signal }).catch(pageUnavailable);
+}
+
+export function validateListItem(item) {
+  try {
+    validateLink(item);
+  } catch {
+    throw new PageReadError();
+  }
+  const { targetUrl, title, createdAt } = item;
+  if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
+  if (!isTimestamp(createdAt)) throw new PageReadError();
+}
+
+export async function readLinkPage(response, before, status) {
+  const page = await readJson(response, 200).catch(pageUnavailable);
+  if (!Array.isArray(page?.links) || page.links.length > pageSize) throw new PageReadError();
+  if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
+  page.links.forEach(validateListItem);
+  const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
+  if (!Number.isSafeInteger(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) throw new PageReadError();
+  return { links: page.links, next: page.next, timestamp };
 }
 
 export function updateLink(code, action, value) {

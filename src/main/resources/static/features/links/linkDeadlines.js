@@ -9,14 +9,12 @@ export class ServerClock {
   #upper = Infinity;
   #confirmed = -Infinity;
   #lastRequest = -Infinity;
-  #wallOffset = 0;
 
-  observe(timestamp, sent, received, wall = received) {
+  observe(timestamp, sent, received) {
     if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
     // A later request can legitimately report an earlier database clock.
     if (sent < this.#lastRequest) return;
     this.#lastRequest = sent;
-    this.#wallOffset = wall - received;
     this.#confirmed = timestamp;
     const lower = timestamp - received;
     const upper = timestamp - sent;
@@ -30,46 +28,68 @@ export class ServerClock {
     }
   }
 
-  estimate(now, wall = now) {
-    // Some devices stop the monotonic clock during sleep. Only a fresh sample clears this gap.
-    const gap = wall - now - this.#wallOffset;
-    const elapsed = gap > 1_000 ? now + gap : now;
-    return Math.max(this.#confirmed, elapsed + (this.#lower + this.#upper) / 2);
+  estimate(now) {
+    // A wall-clock jump can trigger a resync, but only the server can confirm time asleep.
+    return Math.max(this.#confirmed, now + (this.#lower + this.#upper) / 2);
   }
 }
 
 export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange) {
   const server = new ServerClock();
-  const timer = createExpiryTimer(refresh, clock);
-  let status;
+  const timer = createExpiryTimer(advance, clock);
+  const pending = [];
+  let activeOnly;
+  let expiredOnly;
 
   function reset(filter) {
     timer.stop();
-    status = filter;
+    pending.length = 0;
+    expiredOnly = filter === 'expired';
+    activeOnly = filter === 'active' || filter === 'expiring-soon';
   }
 
+  function update(row, expired) {
+    if (row.classList.contains('expired') !== expired) setExpired(row, expired);
+    if (!activeOnly || row.hidden === expired) return false;
+    if (expired && row.matches(':focus-within')) focusFilter();
+    row.hidden = expired;
+    return true;
+  }
+
+  function schedule(now) {
+    const next = pending.at(-1);
+    if (next) timer.schedule(clock.Date.now() + (next.deadline - now));
+    else timer.stop();
+  }
+
+  // Rebuild after edits or a new time sample, which can reverse a previous expiry.
   function refresh() {
-    const activeOnly = status === 'active' || status === 'expiring-soon';
-    const now = server.estimate(clock.performance.now(), clock.Date.now());
-    let next = Infinity;
-    let visibilityChanged = false;
+    const now = server.estimate(clock.performance.now());
+    pending.length = 0;
+    let changed = false;
     for (const row of list.querySelectorAll('[data-expires]')) {
       const deadline = Date.parse(row.dataset.expires);
-      const expired = status === 'expired' || deadline <= now;
-      if (!expired) next = Math.min(next, deadline);
-      // Keep the row available for a more accurate time sample, including during pagination.
-      if (activeOnly && row.hidden !== expired) {
-        if (expired && row.matches(':focus-within')) focusFilter();
-        row.hidden = expired;
-        visibilityChanged = true;
-      }
-      if (row.classList.contains('expired') !== expired) setExpired(row, expired);
+      const expired = expiredOnly || deadline <= now;
+      if (!expired) pending.push({ row, deadline });
+      if (update(row, expired)) changed = true;
     }
-    if (visibilityChanged) onVisibilityChange();
-    timer.schedule(clock.Date.now() + (next - now));
+    pending.sort((a, b) => b.deadline - a.deadline);
+    if (changed) onVisibilityChange();
+    schedule(now);
   }
 
-  return { server, refresh, reset };
+  // Timer ticks touch only rows that are due, even on a long list.
+  function advance() {
+    const now = server.estimate(clock.performance.now());
+    let changed = false;
+    while (pending.length && pending.at(-1).deadline <= now) {
+      if (update(pending.pop().row, true)) changed = true;
+    }
+    if (changed) onVisibilityChange();
+    schedule(now);
+  }
+
+  return { server, refresh, advance, reset };
 }
 
 function setExpired(row, expired) {

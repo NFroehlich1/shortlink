@@ -2,7 +2,7 @@ import { showFeedback } from '../../shared/controls.js';
 import { APPEND, REFRESH } from './pageRequests.js';
 
 // Loading older rows cannot repair a failed refresh of the rows already on screen.
-export function createPageFeedback(notice, more, load, listMessage) {
+export function createPageFeedback(notice, more, load, listMessage, isPaused = () => false) {
   let refreshWarning = '';
   let appendError = '';
   let clockWarning = '';
@@ -10,6 +10,7 @@ export function createPageFeedback(notice, more, load, listMessage) {
   function reset() {
     refreshWarning = appendError = clockWarning = '';
     more.hidden = true;
+    more.disabled = false;
     more.onclick = null;
     showFeedback(notice, '');
   }
@@ -19,11 +20,17 @@ export function createPageFeedback(notice, more, load, listMessage) {
     show('Loading links…', 'loading');
   }
 
+  function cancelLoading() {
+    more.disabled = false;
+    if (notice.dataset.state === 'loading') show();
+  }
+
   function show(message = listMessage(), state = 'empty') {
-    const warning = [refreshWarning, appendError, clockWarning].filter(Boolean).join(' ');
-    if (warning && state === 'loading') showFeedback(notice, warning + ' ' + message, state);
-    else if (warning) showFeedback(notice, warning, 'error');
-    else showFeedback(notice, message, state);
+    const messages = [refreshWarning, appendError, clockWarning].filter(Boolean);
+    if (!messages.length || state === 'loading') messages.push(message);
+    else state = 'error';
+    if (isPaused()) messages.push('Updates paused. Reselect a filter to refresh.');
+    showFeedback(notice, messages.filter(Boolean).join(' '), state);
   }
 
   function retry(kind, before) {
@@ -62,5 +69,5 @@ export function createPageFeedback(notice, more, load, listMessage) {
     show();
   }
 
-  return { reset, loading, failed, clockChanged, loaded, show };
+  return { reset, loading, cancelLoading, failed, clockChanged, loaded, show };
 }

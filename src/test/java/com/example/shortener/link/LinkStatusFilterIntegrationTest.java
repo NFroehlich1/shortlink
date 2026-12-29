@@ -65,6 +65,14 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 		var last = page("?status=expired&before=" + first.next(), otherCookie);
 		assertThat(last.links()).extracting(ShortLinkResponse::code).containsExactly("link100");
 		assertThat(last.next()).isNull();
+
+		// A newly expired row ahead of the cursor appears when the owner refreshes.
+		jdbc.sql("UPDATE short_links SET expires_at = now() WHERE code = 'link140' AND owner_id = ?")
+				.param(otherOwner).update();
+		var resumed = page("?status=expired&before=" + first.next(), otherCookie);
+		assertThat(resumed.links()).extracting(ShortLinkResponse::code).containsExactly("link100");
+		var refreshed = page("?status=expired", otherCookie);
+		assertThat(refreshed.links().getFirst().code()).isEqualTo("link140");
 	}
 
 	@Test

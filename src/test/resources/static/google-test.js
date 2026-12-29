@@ -106,6 +106,7 @@ async function testStatusFilters() {
   check(!$('#sign-out').hidden, 'ignore stale 401');
   check(!rows.length && notice.textContent.includes('No links match') && $('#expiry-window').checkVisibility(), 'window');
 
+  check($('#expiry-window').textContent.includes('next 7 days'), 'display the tested 168-hour expiry window');
   window.fetch = async () => new Response(null, { status: 503 });
   select('expired').click();
   await until(() => notice.dataset.state === 'error');
@@ -165,7 +166,12 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     return Response.json({ links, next, serverTimeMillis });
   }
   const dialog = document.createElement('dialog');
-  const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
+  const actions = {
+    open(action, item, callbacks) {
+      if (action === 'delete') callbacks.onRemoved('Deleted');
+      else dialog.open = true;
+    }
+  };
   const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
   let refresh;
   async function select(status) {
@@ -203,7 +209,15 @@ function createClockFixture(createLinkLibrary, createTestClock) {
       await refresh();
       check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
       find('.copy').focus();
+      const queryRows = list.querySelectorAll.bind(list);
+      let scans = 0;
+      list.querySelectorAll = selector => {
+        scans++;
+        return queryRows(selector);
+      };
       advance(7_000);
+      delete list.querySelectorAll;
+      check(scans === 0, 'deadline timer does not rescan the list');
       find('.rename').focus();
       check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
     }
@@ -247,6 +261,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
 
   async function checkRetryAfter() {
     await showTwoPages(81);
+    find('.rename').className = 'button rename';
     find('.rename').focus();
     data[0].title = 'Edited';
     advance(52_000);
@@ -292,7 +307,8 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     await watcher();
     check(notice.dataset.state === 'error' && wait(refresh) === 60_000, 'failed clock sync');
     await refresh();
-    check(rows[60].matches('.expired'), 'repeated sync failures preserve time asleep');
+    check(!rows[60].matches('.expired') && notice.textContent.includes('stale'),
+      'failed sync cannot distinguish sleep from a local clock change');
     interrupt = null;
     reads = 0;
     await refresh();
@@ -319,7 +335,11 @@ function createClockFixture(createLinkLibrary, createTestClock) {
       window.dispatchEvent(new Event('focus'));
       await until(() => callbacks().includes(refresh), library);
     }
+    interrupt = () => unavailable;
     await wake();
+    check(!find('.copy').disabled && notice.textContent.includes('stale'), 'unconfirmed clock jump');
+    interrupt = null;
+    await refresh();
     check(timers.size === 2 && !find('.copy').disabled, 'clock jump');
     server += 31_000;
     await wake();
@@ -348,6 +368,57 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     check(rows.length === 21 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
     await refresh();
     check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
+  }
+
+  async function checkRefreshDuringEdit() {
+    data = batch(1);
+    await select('all');
+    interrupt = () => unavailable;
+    await refresh();
+    const delayed = Promise.withResolvers();
+    interrupt = () => delayed.promise;
+    const retry = more.onclick();
+    check(more.disabled && notice.dataset.state === 'loading', 'retry pending');
+    find('.rename').click();
+    check(!more.disabled && notice.dataset.state === 'error', 'edit cancels pending retry immediately');
+    delayed.resolve(unavailable);
+    await retry;
+    check(!more.disabled && notice.textContent.includes('stale'), 'late response ignored');
+    interrupt = null;
+    dialog.open = false;
+    dialog.dispatchEvent(new Event('close'));
+    await until(() => more.hidden, library);
+    check(!notice.textContent.includes('stale'), 'refresh resumes after edit');
+  }
+
+  async function checkPausedWarning() {
+    await showTwoPages(81);
+    await more.onclick();
+    interrupt = () => unavailable;
+    await refresh();
+    interrupt = null;
+    await more.onclick();
+    check(rows.length === 80 && notice.textContent.includes('stale') &&
+      notice.textContent.includes('Reselect'), 'stale paused list explains recovery');
+    await select('all');
+    check(rows.length === 20 && !notice.textContent, 'reselection restores live updates');
+  }
+
+  async function checkTimestamps() {
+    for (const invalid of [[2026], 2026, '2026', '2026-02-30T00:00:00Z']) {
+      for (const field of ['createdAt', 'expiresAt']) {
+        data = [{ ...link('bad'), [field]: invalid }];
+        await select('all');
+        check(!rows.length && more.textContent === 'Try again', 'invalid ' + field);
+      }
+    }
+    interrupt = () => Response.json({ links: [link('badClock')], serverTimeMillis: 1e30 });
+    await more.onclick();
+    check(!rows.length && more.textContent === 'Try again', 'invalid server time');
+    interrupt = null;
+    data = [{ ...link('good'), createdAt: '2026-01-01T00:00:00.123456Z' }];
+    await more.onclick();
+    check(rows.length === 1 && more.hidden, 'accept database precision on retry');
   }
 
   async function checkDuplicatePage() {
@@ -389,6 +460,19 @@ function createClockFixture(createLinkLibrary, createTestClock) {
   }
 
   async function checkInvalidDataAndRendering() {
+    const original = console.error;
+    const diagnostics = [];
+    console.error = (...args) => diagnostics.push(args.join(' '));
+    try {
+      await exerciseDisplayFailures();
+    } finally {
+      console.error = original;
+    }
+    const expected = ['read', 'deadlines', 'render'].map(stage => 'Link display failed ' + stage + ' Unexpected error');
+    check(diagnostics.join() === expected.join(), 'log failure stages without private error messages');
+  }
+
+  async function exerciseDisplayFailures() {
     data = batch(20);
     interrupt = () => { throw new Error('private application state'); };
     await select('all');
@@ -422,7 +506,8 @@ function createClockFixture(createLinkLibrary, createTestClock) {
 
   const tests = { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
-    checkDuplicatePage, checkAppendAfterStaleRefresh, checkInvalidDataAndRendering };
+    checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
+    checkAppendAfterStaleRefresh, checkInvalidDataAndRendering };
   return { tests, close };
 }
 

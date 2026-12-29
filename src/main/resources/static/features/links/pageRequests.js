@@ -95,6 +95,7 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
     active = null;
     clock.clearTimeout(timer);
     view.removeEventListener('focus', checkClock);
+    document.removeEventListener('visibilitychange', checkClock);
     view.removeEventListener('focus', schedule);
     document.removeEventListener('visibilitychange', schedule);
     view.removeEventListener('focus', resume);
@@ -154,6 +155,7 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
       penalty = 0;
       clockOffset = drift();
       view.addEventListener('focus', checkClock);
+      document.addEventListener('visibilitychange', checkClock);
       if (paused) {
         recovering = false;
         return watchClock();
@@ -163,9 +165,10 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
   }
 
   function pauseForEdit() {
-    if (active?.kind !== REFRESH) return;
+    if (active?.kind !== REFRESH) return false;
     cancel();
     dialog.addEventListener('close', resume);
+    return true;
   }
 
   return { begin, finish, cancel, pauseForEdit, throttle };

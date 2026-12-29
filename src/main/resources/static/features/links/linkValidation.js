@@ -32,8 +32,17 @@ export function normalizeTitle(value) {
   return title;
 }
 
+// The API serializes Java instants in UTC, sometimes with sub-millisecond precision.
+export function isTimestamp(value) {
+  const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+  if (typeof value !== 'string' || !instant.test(value)) return false;
+  const parsed = new Date(value);
+  // Date normalizes invalid days such as February 30.
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
 export function validateLink({ code, expiresAt }) {
-  if (!isValidCode(code) || (expiresAt != null && !Number.isFinite(Date.parse(expiresAt)))) {
+  if (!isValidCode(code) || (expiresAt != null && !isTimestamp(expiresAt))) {
     throw new Error('Invalid short link');
   }
 }

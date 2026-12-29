@@ -170,11 +170,13 @@ Run clock and paging tests with `node src/test/resources/static/linkStateTest.js
 - `expiring-soon` covers the next 168 hours, including across DST.
 - `expired` includes the deadline.
 
-Pass `next` as `before` with the same filter. Deploy the API first for `serverTimeMillis` (Unix ms).
+Pages are live. Each request evaluates the filter at its own database time, returned as `serverTimeMillis` (Unix milliseconds). Deploy the API before the client. Results are ordered by creation time and then code, both descending. Pass `next` as the exclusive `before` cursor with the same filter until `next` is null. A newer link that expires between requests can be above the cursor. Restart without `before` to see it.
 
-Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses request timing and can be corrected. Server time is authoritative.
+`LinkStatusFilterIntegrationTest` verifies owner isolation, expiry boundaries and cursor behavior when a link changes status between requests.
 
-HTTP 429 pauses reads for up to five minutes. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
+Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. The server always enforces expiry.
+
+HTTP 429 pauses reads for up to five minutes. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
 
 V11 may block writes. PostgreSQL 17.12, 100k links, median of three warm first pages for `expiring-soon`. Permanent links 3.244 ms (parallel scan) to 0.020 ms (expiry index), expired 0.031 ms, due in one hour 0.019 ms (creation index).
 
