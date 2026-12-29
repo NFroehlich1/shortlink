@@ -53,20 +53,25 @@ async function testLinkLibrary() {
 }
 
 async function testOriginRetry() {
+  const response = await realFetch('/', { method: 'HEAD', credentials: 'omit', cache: 'no-store' });
+  check(response.ok && Number.isFinite(Date.parse(response.headers.get('Date'))), 'server clock available after sleep');
   // A separate module instance starts with an empty origin cache.
   const api = await import('/features/links/linkApi.js?cold');
   const calls = [];
   window.fetch = async path => {
     calls.push(path);
     if (calls.length === 1) return new Response(null, { status: 503 });
+    if (calls.length === 2) return new Response(null, { status: 429, headers: { 'Retry-After': '90' } });
     if (path === '/api/config') return Response.json({ publicBaseUrl: 'https://example.org' });
     return Response.json({ links: [], serverTimeMillis: Date.now() });
   };
   try {
     const failure = await api.listLinks().catch(error => error);
     check(failure instanceof api.PageReadError, 'retry missing config');
+    const limited = await api.listLinks().catch(error => error);
+    check(limited.response?.status === 429 && limited.response.headers.get('Retry-After') === '90', 'origin cooldown');
     const response = await api.listLinks();
-    check(response.ok && calls.join() === '/api/config,/api/config,/api/links', 'retry config before listing');
+    check(response.ok && calls.join() === '/api/config,/api/config,/api/config,/api/links', 'retry config before listing');
   } finally {
     window.fetch = realFetch;
   }
@@ -85,7 +90,8 @@ async function testStatusFilters() {
   await until(() => !more.hidden);
   check(active.matches(':focus[aria-pressed=true]'), 'selected filter keeps focus');
   check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth, 'mobile fit');
-  check(rows.length === 20 && !$('#links .expired'), 'reset cursor');
+  const { pageSize } = await import('/features/links/linkApi.js');
+  check(rows.length === pageSize && !$('#links .expired'), 'API and browser agree on page size');
   more.focus();
   more.click();
   await until(() => rows.length > 20 && !more.disabled);
@@ -166,8 +172,10 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     return Response.json({ links, next, serverTimeMillis });
   }
   const dialog = document.createElement('dialog');
+  let pendingEdit;
   const actions = {
     open(action, item, callbacks) {
+      pendingEdit = callbacks;
       if (action === 'delete') callbacks.onRemoved('Deleted');
       else dialog.open = true;
     }
@@ -370,6 +378,17 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
   }
 
+  async function checkTitleEditAtExpiry() {
+    data = [link('brief', 5_000)];
+    await select('active');
+    find('.rename').click();
+    advance(2_000);
+    pendingEdit.onUpdated(JSON.parse(JSON.stringify({ ...data[0], title: 'Saved' })));
+    dialog.open = false;
+    await Promise.resolve();
+    check(rows[0].hidden && document.activeElement.value === 'active', 'focus leaves hidden edited row');
+  }
+
   async function checkRefreshDuringEdit() {
     data = batch(1);
     await select('all');
@@ -419,6 +438,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     data = [{ ...link('good'), createdAt: '2026-01-01T00:00:00.123456Z' }];
     await more.onclick();
     check(rows.length === 1 && more.hidden, 'accept database precision on retry');
+    check(find('time').dateTime === '2026-01-01T00:00:00.123Z', 'display uses milliseconds');
   }
 
   async function checkDuplicatePage() {
@@ -468,7 +488,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     } finally {
       console.error = original;
     }
-    const expected = ['read', 'deadlines', 'render'].map(stage => 'Link display failed ' + stage + ' Unexpected error');
+    const expected = ['read', 'deadlines', 'deadlines', 'render'].map(stage => 'Link display failed ' + stage + ' Unexpected error');
     check(diagnostics.join() === expected.join(), 'log failure stages without private error messages');
   }
 
@@ -476,7 +496,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     data = batch(20);
     interrupt = () => { throw new Error('private application state'); };
     await select('all');
-    const stopped = () => more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.';
+    const stopped = () => !rows.length && more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.';
     check(stopped(), 'unexpected error');
     interrupt = () => Response.json({ links: batch(21), serverTimeMillis: server });
     await select('all');
@@ -492,6 +512,11 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     check(stopped() && !more.disabled, 'restore controls and release timers on deadline error');
 
     await select('active');
+    rows[0].querySelector = () => { throw new Error('timer failure'); };
+    advance(120_000);
+    check(stopped(), 'timer failure removes controls and stops polling');
+    data = [link('restored')];
+    await select('active');
     data[0].title = 'Force replacement';
     list.replaceChildren = () => { throw new Error('private error'); };
     await refresh();
@@ -506,7 +531,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
 
   const tests = { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
-    checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
+    checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
     checkAppendAfterStaleRefresh, checkInvalidDataAndRendering };
   return { tests, close };
 }

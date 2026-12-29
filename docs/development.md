@@ -176,9 +176,11 @@ Pages are live. Each request evaluates the filter at its own database time, retu
 
 Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. The server always enforces expiry.
 
-HTTP 429 pauses reads for up to five minutes. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
+HTTP 429 pauses reads for up to five minutes. After sleep, the browser can confirm elapsed time from the Date header of a same-origin HEAD request to the home page. Without a reliable server time, only the monotonic clock counts toward the delay. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
 
-V11 may block writes. PostgreSQL 17.12, 100k links, median of three warm first pages for `expiring-soon`. Permanent links 3.244 ms (parallel scan) to 0.020 ms (expiry index), expired 0.031 ms, due in one hour 0.019 ms (creation index).
+Schedule a maintenance window for V11. Drain writers before startup because the transactional index build blocks writes to short_links. Resume traffic after Flyway completes and readiness passes.
+
+PostgreSQL 17.12, 100k links, median of three warm first pages for `expiring-soon`. Permanent links 3.244 ms (parallel scan) to 0.020 ms (expiry index), expired 0.031 ms, due in one hour 0.019 ms (creation index).
 
 ### Expiry, deletion and QR codes
 

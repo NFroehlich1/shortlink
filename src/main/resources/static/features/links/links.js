@@ -7,6 +7,12 @@ import { createLinkDeadlines } from './linkDeadlines.js';
 import { destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createPageRequests } from './pageRequests.js';
 
+function describeFilter(value) {
+  const soon = value === 'expiring-soon';
+  const expired = value === 'expired';
+  return { value, soon, expired, hideExpired: value === 'active' || soon, reloadAfterExpiryEdit: expired || soon };
+}
+
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
   const find = selector => library.querySelector(selector);
@@ -15,11 +21,12 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const more = find('#more');
   const notice = find('#library-message');
   const feedback = createPageFeedback(notice, more, load, listMessage, () => pages.paused);
-  const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility);
+  const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility,
+    error => reportDisplayFailure('deadlines', error));
   const dialog = adapters.dialog ?? document.querySelector('#manage');
   const requests = createPageRequests(() => load(REFRESH), dialog, clock);
   const records = new WeakMap();
-  let status = 'all';
+  let filter;
   let pages;
 
   find('#new-link').onclick = onNewLink;
@@ -35,7 +42,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (pages.paused) return '';
     if (hasVisibleLinks()) return '';
     if (!more.hidden) return 'Load more to see earlier links.';
-    return status === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
+    return filter.value === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
 
   function hide() {
@@ -47,10 +54,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function selectStatus(value) {
-    status = value;
-    find('#expiry-window').hidden = status !== 'expiring-soon';
-    for (const button of filters) button.setAttribute('aria-pressed', button.value === status);
-    deadlines.reset(status);
+    filter = describeFilter(value);
+    find('#expiry-window').hidden = !filter.soon;
+    for (const button of filters) button.setAttribute('aria-pressed', button.value === value);
+    deadlines.reset(filter);
     list.replaceChildren();
     feedback.reset();
     pages = new LinkPages();
@@ -85,6 +92,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     } catch (error) {
       if (!request.current()) return;
       if (!(error instanceof PageReadError)) return reportDisplayFailure(stage, error);
+      if (error.response?.status === 429) requests.throttle(request, error.response);
       outcome = FAILED;
       if (clockOnly) feedback.clockChanged('Expiry times may be stale. Retrying…');
       else feedback.failed(kind, before, request.throttled);
@@ -113,6 +121,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     console.error('Link display failed', stage, error instanceof TypeError ? 'TypeError' : 'Unexpected error');
     requests.cancel();
     deadlines.reset();
+    list.textContent = '';
     more.disabled = false;
     more.hidden = true;
     showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
@@ -133,12 +142,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   async function readPage(before, request) {
     const start = clock.performance.now();
-    const response = await read(before, status, request.pageSignal());
+    const response = await read(before, filter.value, request.pageSignal());
     const received = clock.performance.now();
     if (!request.current()) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
-    if (response.status === 429) requests.throttle(request, response);
-    const { links, next, timestamp } = await readLinkPage(response, before, status);
+    const { links, next, timestamp } = await readLinkPage(response, before, filter.value);
     return { links, next, sample: { timestamp, start, received } };
   }
 
@@ -191,13 +199,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         if (!hasVisibleLinks() && !more.hidden) more.click();
         deadlines.refresh();
       },
-      onUpdated(updated) {
-        validateListItem(updated);
+      onUpdated(item) {
+        const updated = validateListItem(item);
         if (action === 'expiry') {
           onExpiryChanged(updated);
-          if (!row.isConnected || row.hidden || ['expired', 'expiring-soon'].includes(status)) {
+          if (!row.isConnected || row.hidden || filter.reloadAfterExpiryEdit) {
             queueMicrotask(focusFilter);
-            return selectStatus(status);
+            return selectStatus(filter.value);
           }
           feedback.show(updated.expiresAt ? 'Expiry updated.' : 'This link no longer expires.', 'success');
         } else {
@@ -205,8 +213,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         }
         const replacement = linkRow(updated);
         row.replaceWith(replacement);
-        queueMicrotask(() => replacement.querySelector(action === 'title' ? '.rename' : '.expiry').focus());
         deadlines.refresh();
+        queueMicrotask(() => {
+          if (!replacement.isConnected || replacement.hidden) focusFilter();
+          else replacement.querySelector(action === 'title' ? '.rename' : '.expiry').focus();
+        });
       }
     });
   }

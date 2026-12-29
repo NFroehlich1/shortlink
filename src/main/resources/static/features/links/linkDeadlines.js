@@ -34,23 +34,27 @@ export class ServerClock {
   }
 }
 
-export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange) {
+export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange, onFailure) {
   const server = new ServerClock();
-  const timer = createExpiryTimer(advance, clock);
+  const timer = createExpiryTimer(() => {
+    try {
+      advance();
+    } catch (error) {
+      onFailure(error);
+    }
+  }, clock);
   const pending = [];
-  let activeOnly;
-  let expiredOnly;
+  let filter;
 
-  function reset(filter) {
+  function reset(selection) {
     timer.stop();
     pending.length = 0;
-    expiredOnly = filter === 'expired';
-    activeOnly = filter === 'active' || filter === 'expiring-soon';
+    filter = selection;
   }
 
   function update(row, expired) {
     if (row.classList.contains('expired') !== expired) setExpired(row, expired);
-    if (!activeOnly || row.hidden === expired) return false;
+    if (!filter.hideExpired || row.hidden === expired) return false;
     if (expired && row.matches(':focus-within')) focusFilter();
     row.hidden = expired;
     return true;
@@ -69,7 +73,7 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     let changed = false;
     for (const row of list.querySelectorAll('[data-expires]')) {
       const deadline = Date.parse(row.dataset.expires);
-      const expired = expiredOnly || deadline <= now;
+      const expired = filter.expired || deadline <= now;
       if (!expired) pending.push({ row, deadline });
       if (update(row, expired)) changed = true;
     }

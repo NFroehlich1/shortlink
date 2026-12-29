@@ -118,7 +118,7 @@ function testIndependentTimers() {
 
 testIndependentTimers();
 
-function testRequests() {
+async function testRequests() {
   const { clock, advance } = createTestClock();
   const handlers = new Map();
   const events = {
@@ -129,7 +129,12 @@ function testRequests() {
   };
   const view = { ...events, document: { ...events, hasFocus: () => true } };
   let reads = 0;
-  const requests = createPageRequests(() => reads++, events, clock, view);
+  let serverTime = Date.UTC(2026, 0, 1);
+  const limitedResponse = () => new Response(null, {
+    status: 429, headers: { Date: new Date(serverTime).toUTCString(), 'Retry-After': '300' }
+  });
+  let readTime = async () => serverTime;
+  const requests = createPageRequests(() => reads++, events, clock, view, () => readTime());
   const pending = requests.begin(REFRESH).pageSignal();
   const append = requests.begin(APPEND);
   check(pending.aborted, 'append cancels refresh');
@@ -150,24 +155,46 @@ function testRequests() {
   advance(1_000);
   check(reads === 2, 'bounded cooldown');
   const limited = requests.begin(REFRESH);
-  requests.throttle(limited, new Response(null, { headers: { 'Retry-After': '300' } }));
+  requests.throttle(limited, limitedResponse());
   requests.finish(limited, FAILED);
+  clock.sleep(360_000);
+  await handlers.get('focus')();
+  const premature = requests.begin(APPEND);
+  check(premature.throttled, 'a forward clock adjustment cannot release the cooldown');
+  requests.finish(premature, BLOCKED);
   clock.sleep(240_000);
-  handlers.get('focus')();
+  serverTime += 240_000;
+  await handlers.get('focus')();
   advance(59_999);
   check(reads === 2, 'remaining cooldown after sleep');
   advance(1);
   check(reads === 3, 'sleep counts toward cooldown');
   const suspended = requests.begin(REFRESH);
-  requests.throttle(suspended, new Response(null, { headers: { 'Retry-After': '300' } }));
+  requests.throttle(suspended, limitedResponse());
   requests.finish(suspended, FAILED);
   clock.sleep(301_000);
-  handlers.get('visibilitychange')();
-  handlers.get('focus')();
+  serverTime += 301_000;
+  await handlers.get('visibilitychange')();
+  await handlers.get('focus')();
   advance(0);
   check(reads === 4, 'one refresh after sleeping through the whole cooldown');
+  const offline = requests.begin(REFRESH);
+  requests.throttle(offline, limitedResponse());
+  requests.finish(offline, FAILED);
+  readTime = async () => { throw new Error('offline'); };
+  clock.sleep(301_000);
+  await handlers.get('focus')();
+  advance(299_999);
+  check(reads === 4, 'failed confirmation keeps the monotonic deadline');
+  const late = Promise.withResolvers();
+  readTime = () => late.promise;
+  clock.sleep(301_000);
+  const pendingCheck = handlers.get('focus')();
   requests.cancel();
-  check(!handlers.size, 'listeners released');
+  late.resolve(serverTime + 301_000);
+  await pendingCheck;
+  advance(1);
+  check(reads === 4 && !handlers.size, 'late confirmation cannot restart a closed library');
 }
 
-testRequests();
+await testRequests();

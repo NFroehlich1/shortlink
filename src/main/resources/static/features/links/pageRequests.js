@@ -1,4 +1,4 @@
-import { requestTimeoutMillis } from '../../core/http.js';
+import { request, requestTimeoutMillis } from '../../core/http.js';
 import { PageReadError } from './linkApi.js';
 
 const intervalMillis = 60_000;
@@ -54,22 +54,32 @@ export class LinkPages {
   }
 }
 
+// A static HEAD request avoids spending the owner's API quota to check time after sleep.
+async function readServerTime() {
+  const response = await request('/', { method: 'HEAD' });
+  return response.ok ? Date.parse(response.headers.get('Date')) : NaN;
+}
+
 // One timer per list. Page timeouts replace polling until the request finishes.
-export function createPageRequests(refresh, dialog, clock, view = window) {
+export function createPageRequests(refresh, dialog, clock, view = window, serverTime = readServerTime) {
   const { document } = view;
   let active;
   let timer;
   let refreshRemaining = () => 0;
   let recovering = false;
   let clockOffset;
-  let cooldownRemaining = () => 0;
+  let cooldownUntil = 0;
+  let serverDeadline;
+  let cooldownOffset;
+  let confirmation;
   let penalty = 0;
   const now = () => clock.performance.now();
+  const cooldownRemaining = () => cooldownUntil - now();
   const drift = () => clock.Date.now() - now();
   const slept = start => Math.abs(drift() - start) > 1_000;
   const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
 
-  // The monotonic clock protects against backward jumps. Wall time includes suspended tabs.
+  // Ordinary polling can catch up after sleep. Rate limits use a separate monotonic deadline.
   function countdown(delay) {
     const started = now();
     const wall = clock.Date.now();
@@ -80,10 +90,30 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
     request.throttled = true;
     penalty = Math.min(60, penalty * 2 || 2);
     const retry = response.headers.get('Retry-After');
-    const start = Date.parse(response.headers.get('Date')) || clock.Date.now();
+    const serverDate = Date.parse(response.headers.get('Date'));
+    const start = Number.isFinite(serverDate) ? serverDate : clock.Date.now();
     const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - start;
     const retryMillis = Math.min(delay || 0, maxRetryMillis);
-    cooldownRemaining = countdown(Math.max(penalty * 1000, retryMillis));
+    const duration = Math.max(penalty * 1000, retryMillis);
+    cooldownUntil = now() + duration;
+    serverDeadline = serverDate + duration;
+    cooldownOffset = drift();
+  }
+
+  // Device time alone cannot distinguish a suspended clock from a manual adjustment.
+  async function checkCooldown() {
+    if (!ready() || !slept(cooldownOffset) || !Number.isFinite(serverDeadline)) return;
+    if (confirmation || cooldownRemaining() <= 0) return;
+    cooldownOffset = drift();
+    const reading = serverTime();
+    confirmation = reading;
+    const timestamp = await reading.catch(() => NaN);
+    if (confirmation !== reading) return;
+    confirmation = null;
+    if (Number.isFinite(timestamp)) {
+      cooldownUntil = Math.min(cooldownUntil, now() + serverDeadline - timestamp);
+      schedule();
+    }
   }
 
   function checkClock() {
@@ -91,13 +121,14 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
   }
 
   function cancel() {
+    confirmation = null;
     active?.controller.abort();
     active = null;
     clock.clearTimeout(timer);
     view.removeEventListener('focus', checkClock);
     document.removeEventListener('visibilitychange', checkClock);
-    view.removeEventListener('focus', schedule);
-    document.removeEventListener('visibilitychange', schedule);
+    view.removeEventListener('focus', checkCooldown);
+    document.removeEventListener('visibilitychange', checkCooldown);
     view.removeEventListener('focus', resume);
     document.removeEventListener('visibilitychange', resume);
     dialog.removeEventListener('close', resume);
@@ -106,8 +137,8 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
   function schedule() {
     const cooldown = cooldownRemaining();
     if (cooldown > 0) {
-      view.addEventListener('focus', schedule);
-      document.addEventListener('visibilitychange', schedule);
+      view.addEventListener('focus', checkCooldown);
+      document.addEventListener('visibilitychange', checkCooldown);
     }
     clock.clearTimeout(timer);
     const delay = Math.max(0, refreshRemaining(), cooldown);

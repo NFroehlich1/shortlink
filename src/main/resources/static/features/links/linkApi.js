@@ -1,15 +1,17 @@
 import { request, readJson } from '../../core/http.js';
 import { urlError } from '../../shared/webUrl.js';
-import { isTimestamp, validateLink } from './linkValidation.js';
+import { normalizeTimestamp, validateLink } from './linkValidation.js';
 
 const availabilityCheckDelayMillis = 450;
-const pageSize = 20;
+export const pageSize = 20;
 
 let publicOrigin;
 
 export async function loadPublicOrigin(signal) {
   if (publicOrigin) return publicOrigin;
-  const { publicBaseUrl } = await readJson(await request('/api/config', signal ? { signal } : {}), 200);
+  const response = await request('/api/config', signal ? { signal } : {});
+  if (!response.ok) throw new PageReadError(response);
+  const { publicBaseUrl } = await readJson(response, 200);
   if (urlError(publicBaseUrl) || !/^https?:\/\/[^/?#]+\/?$/i.test(publicBaseUrl)) throw new Error();
   // Compare responses against the exact spelling of the configured origin (including a default port).
   publicOrigin = publicBaseUrl.replace(/\/$/, '');
@@ -34,9 +36,15 @@ export function validateResult(link) {
   if (link.shortUrl !== shortUrlFor(link.code)) throw new Error('Unexpected short URL');
 }
 
-export class PageReadError extends Error {}
+export class PageReadError extends Error {
+  constructor(response) {
+    super('Cannot read link page');
+    this.response = response;
+  }
+}
 
-function pageUnavailable() {
+function pageUnavailable(error) {
+  if (error instanceof PageReadError) throw error;
   throw new PageReadError();
 }
 
@@ -58,17 +66,20 @@ export function validateListItem(item) {
   }
   const { targetUrl, title, createdAt } = item;
   if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
-  if (!isTimestamp(createdAt)) throw new PageReadError();
+  const created = normalizeTimestamp(createdAt);
+  if (!created) throw new PageReadError();
+  return { ...item, createdAt: created, expiresAt: normalizeTimestamp(item.expiresAt) };
 }
 
 export async function readLinkPage(response, before, status) {
+  if (!response.ok) throw new PageReadError(response);
   const page = await readJson(response, 200).catch(pageUnavailable);
   if (!Array.isArray(page?.links) || page.links.length > pageSize) throw new PageReadError();
   if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
-  page.links.forEach(validateListItem);
+  const links = page.links.map(validateListItem);
   const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
   if (!Number.isSafeInteger(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) throw new PageReadError();
-  return { links: page.links, next: page.next, timestamp };
+  return { links, next: page.next, timestamp };
 }
 
 export function updateLink(code, action, value) {
