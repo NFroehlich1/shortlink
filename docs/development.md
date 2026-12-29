@@ -129,7 +129,18 @@ The importer writes `app.google.client-secret` and `app.google.client-id` under 
 
 Spring Security uses the OpenID Connect authorization code flow with PKCE, state and nonce. The scopes are `openid` and `email`. A single-use, five-minute login cookie is limited to the callback path. A nonempty subject and verified email are required. [Google’s subject claim](https://developers.google.com/identity/openid-connect/openid-connect) identifies the account. A new subject receives a new UUID and the default role `USER`. A returning subject keeps its UUID, links and role even when its email changes. The database refreshes the email and last login. The app never saves the provider tokens in the session. It issues a session cookie only after storing the verified account.
 
-The owner session lasts 15 minutes. **My links** lists the latest 20 links first. **Load more** continues from the last code using creation time and code as a stable ordering. **Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
+The owner session lasts 15 minutes. **My links** shows the 20 newest matches first. Changing the filter starts at the first page. **Load more** keeps the filter and continues from the last code in descending order of creation time and code.
+
+| My links | `GET /api/links` parameter | Links included |
+| --- | --- | --- |
+| All links | Omit `status` or use `status=all` | All of your links except deleted ones |
+| Active | `status=active` | Links without an expiry or with a future expiry |
+| Expiring soon | `status=expiring-soon` | Active links expiring in the next 168 hours, including the upper bound |
+| Expired | `status=expired` | Links at or past their expiry time |
+
+For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
+
+**Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
 
 Opening the home page with an active owner session takes you to **My links**. **New link** opens the editor. If you sign in with an unsent URL, the editor keeps your draft until you choose **Shorten link**. Tabs recheck the server on return and on sign-in or sign-out notifications. These notifications carry no credentials or link data.
 
@@ -444,6 +455,8 @@ Run `./mvnw clean verify` with Docker running. The integration tests use disposa
 Run `./mvnw -Dtest=DatabaseRoleIntegrationTest test` to check a fresh database, repeated setup, upgrades from V1 and V9, and incorrect grants. [TestDatabase](../src/test/java/com/example/shortener/database/TestDatabase.java) supplies the shared PostgreSQL test configuration.
 
 [TestPostgres](../src/test/java/com/example/shortener/database/TestPostgres.java) starts a local container with a random loopback port and a temporary database password. The tests need the Docker CLI on the host. The container receives no Docker socket and mounts no host data. Closing the test process input stops PostgreSQL and Docker removes the container. If startup fails, check `docker info` and pull the pinned image with `docker compose pull db`.
+
+Run `./mvnw -Dtest=LinkStatusFilterIntegrationTest test` to check the expiry boundaries, owner isolation, invalid filters and pagination across tied creation times.
 
 Run `./mvnw -Dtest=AdminRepositoryIntegrationTest test` to check the dashboard counts against PostgreSQL. [AdminRepositoryIntegrationTest](../src/test/java/com/example/shortener/admin/AdminRepositoryIntegrationTest.java) covers empty results, expiry, deletion and renewal. The exact deadline test uses a temporary view so the deadline and the count share the same database timestamp.
 

@@ -10,17 +10,33 @@ const pageSize = 20;
 
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }) {
   const library = document.querySelector('#library');
+  const filters = library.querySelectorAll('#link-status button');
   const list = document.querySelector('#links');
   const more = document.querySelector('#more');
   const notice = document.querySelector('#library-message');
   const expiryTimer = createExpiryTimer(refreshExpiries);
+  let status = 'all';
   let pageRequest = 0;
 
   document.querySelector('#new-link').onclick = onNewLink;
 
+  for (const button of filters) {
+    button.onclick = () => selectStatus(button.value);
+  }
+
   function show() {
     library.hidden = false;
+    selectStatus('all');
+  }
+
+  function selectStatus(value) {
+    status = value;
+    for (const button of filters) button.setAttribute('aria-pressed', button.value === status);
     loadLinks();
+  }
+
+  function emptyMessage() {
+    return status === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
 
   function hide() {
@@ -34,10 +50,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   async function loadLinks(before = '') {
     const current = ++pageRequest;
+    if (!before) {
+      expiryTimer.stop();
+      list.replaceChildren();
+    }
     more.hidden = true;
     showFeedback(notice, 'Loading links…', 'loading');
     try {
-      const response = await listLinks(before);
+      const response = await listLinks({ status, before });
       if (current !== pageRequest) return;
       if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
       const page = await readJson(response, 200);
@@ -47,7 +67,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       const rows = page.links.map(linkRow);
       list.append(...rows);
       refreshExpiries();
-      showFeedback(notice, list.children.length ? '' : 'Your first short link will appear here.', 'empty');
+      showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
       more.hidden = !page.next;
       more.textContent = 'Load more';
       const next = page.next;
@@ -109,13 +129,15 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         refreshExpiries();
       },
       onUpdated(updated) {
-        row.replaceWith(linkRow(updated));
         if (action === 'expiry') {
           onExpiryChanged(updated);
+          // Let the database decide whether the new deadline still matches.
+          if (status === 'expired' || status === 'expiring-soon') return loadLinks();
           showFeedback(notice, updated.expiresAt ? 'Expiry updated.' : 'This link no longer expires.', 'success');
         } else {
           showFeedback(notice, updated.title ? 'Title saved.' : 'Title removed.', 'success');
         }
+        row.replaceWith(linkRow(updated));
         refreshExpiries();
       }
     });
@@ -126,8 +148,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     const now = Date.now();
     for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
       const deadline = Date.parse(row.dataset.expires);
-      if (deadline > now) {
+      if (status !== 'expired' && deadline > now) {
         next = Math.min(next, deadline);
+        continue;
+      }
+      if (status === 'active' || status === 'expiring-soon') {
+        row.remove();
+        if (!list.children.length && more.hidden) showFeedback(notice, emptyMessage(), 'empty');
         continue;
       }
       row.classList.add('expired');

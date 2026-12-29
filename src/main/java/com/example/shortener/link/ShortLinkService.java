@@ -117,9 +117,9 @@ public class ShortLinkService {
 		return code;
 	}
 
-	List<ShortLink> listRecentLinks(UUID owner, String before, int limit) {
+	List<ShortLink> listRecentLinks(UUID owner, LinkStatusFilter filter, String before, int limit) {
 		ShortCode cursor = before.isEmpty() ? null : parseCodeForLookup(before);
-		return repository.findRecentLinks(owner, cursor, limit);
+		return repository.findRecentLinks(owner, filter, cursor, limit);
 	}
 
 	// Invalid references must look like missing links. Alias creation reports syntax errors instead.

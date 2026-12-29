@@ -42,7 +42,8 @@ class ArchitectureTest {
 
 	@Test
 	void onlyTheServiceUsesTheRepository() {
-		assertThat(edges).filteredOn(e -> e.to.equals(REPOSITORY))
+		// Nested classes, including javac's enum switch table, belong to the repository itself.
+		assertThat(edges).filteredOn(e -> e.to.equals(REPOSITORY) && !e.from.startsWith(REPOSITORY + "$"))
 				.extracting(Edge::from).containsOnly(LINK + "ShortLinkService");
 	}
 
@@ -64,7 +65,7 @@ class ArchitectureTest {
 	@Test
 	void linkValuesStayIndependentOfFrameworks() {
 		var values = Set.of(LINK + "ShortCode", LINK + "LinkTitle", LINK + "LinkLifetime",
-				LINK + "LinkDraft", LINK + "ShortLink");
+				LINK + "LinkDraft", LINK + "ShortLink", LINK + "LinkStatusFilter");
 		assertThat(edges).filteredOn(e -> values.contains(e.from.split("\\$", 2)[0]))
 				.filteredOn(e -> !e.to.startsWith("java.") && !e.to.startsWith(ROOT))
 				.isEmpty();

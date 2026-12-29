@@ -71,6 +71,12 @@ public class ShortLinkExceptionHandler {
 		return noStore(ErrorCode.LINK_NOT_FOUND.problem(request, "Short link not found."));
 	}
 
+	@ExceptionHandler(LinkStatusFilter.Invalid.class)
+	public ResponseEntity<ProblemDetail> invalidLinkStatus(HttpServletRequest request) {
+		String detail = "Choose all, active, expiring-soon or expired.";
+		return noStore(ErrorCode.INVALID_LINK_STATUS.problem(request, detail));
+	}
+
 	@ExceptionHandler(LinkLifetime.Invalid.class)
 	public ResponseEntity<ProblemDetail> invalidExpiry(HttpServletRequest request) {
 		String detail = "Choose a duration from 1 minute to " + LinkLifetime.MAX_DAYS + " days, or never.";

@@ -52,6 +52,49 @@ async function testLinkLibrary() {
   check(codes.length === new Set(codes).size && $('#more').hidden, 'no duplicates');
 }
 
+async function testStatusFilters() {
+  page.dataset.stage = 'link status filters';
+  const filters = $('#link-status');
+  const active = $('#link-status [value=active]');
+  active.focus();
+  active.click();
+  await until(() => !$('#more').hidden);
+  check(document.activeElement === active && filters.querySelector('[aria-pressed=true]') === active,
+    'selected filter keeps keyboard focus');
+  check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth,
+    'filter controls fit the narrow screen');
+  check($('#links').children.length === 20 && !$('#links .expired'), 'filter resets the previous cursor');
+  $('#more').click();
+  await until(() => $('#links').children.length > 20);
+  check($('#links').children.length === 22 && !$('#links .expired') && $('#more').hidden, 'load more active links');
+
+  const notice = $('#library-message');
+  const delayed = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  window.fetch = () => {
+    started.resolve();
+    return delayed.promise;
+  };
+  $('#link-status [value=expired]').click();
+  await started.promise;
+  window.fetch = realFetch;
+  $('#link-status [value=expiring-soon]').click();
+  delayed.resolve(new Response(null, { status: 401 }));
+  await until(() => notice.dataset.state === 'empty');
+  check(!$('#sign-out').hidden, 'a late response from another filter cannot end the session');
+  check(!$('#links').children.length && notice.textContent.includes('No links match')
+    && $('#expiry-window').checkVisibility(), 'explain the empty seven-day window');
+
+  window.fetch = async () => new Response(null, { status: 503 });
+  $('#link-status [value=expired]').click();
+  await until(() => notice.dataset.state === 'error');
+  window.fetch = realFetch;
+  $('#more').click();
+  await until(() => $('#links').children.length);
+  check($('#links').children.length === 2 && !$('#links li:not(.expired)') && $('#more').hidden,
+    'retry retains the expired filter');
+}
+
 async function testDashboard() {
   page.dataset.stage = 'monitoring';
   check(!$('#admin-nav').hidden, 'admin navigation');
@@ -325,11 +368,18 @@ async function testRenameConflict(created, edit) {
 async function testExpiryEditAndTitleRemoval(created) {
   page.dataset.stage = 'expiry edit';
   const edit = $('#edit-title');
+  $('#link-status [value=expiring-soon]').click();
+  await until(() => $('#links').children.length === 1);
+  check($('#links a').pathname === created, 'two-day link is expiring soon');
   $('#links .expiry').click();
   check($('#confirm').disabled, 'editing requires an explicit choice');
   $('#manage [value=never]').click();
   $('#confirm').click();
   await until(() => !$('#manage').open);
+  await until(() => $('#library-message').dataset.state === 'empty');
+  check(!$('#links').children.length, 'removing expiry moves the link out of expiring soon');
+  $('#link-status [value=all]').click();
+  await until(() => $('#links').children.length === 20);
   check($('#links .expiry').textContent.includes('No expiry'), 'expiry edit');
   check($('#links .rename span').textContent === 'Portfolio', 'expiry keeps title');
   $('#links .rename').click();
@@ -482,6 +532,7 @@ async function testSignOut() {
 
 try {
   await testLinkLibrary();
+  await testStatusFilters();
   await testDashboard();
   await testLateDashboardResponse();
   await testSessionRestore();

@@ -8,6 +8,7 @@ import org.springframework.http.ProblemDetail;
 public enum ErrorCode {
 	INVALID_URL(HttpStatus.BAD_REQUEST),
 	INVALID_EXPIRY(HttpStatus.BAD_REQUEST),
+	INVALID_LINK_STATUS(HttpStatus.BAD_REQUEST),
 	INVALID_CODE(HttpStatus.BAD_REQUEST),
 	DUPLICATE_CODE(HttpStatus.CONFLICT),
 	INVALID_TITLE(HttpStatus.BAD_REQUEST),

@@ -167,6 +167,13 @@
         <h1 id="links-title">My <em>links</em></h1>
         <button id="new-link" class="button button--primary" type="button">+ New link</button>
       </div>
+      <div id="link-status" role="group" aria-label="Filter links by expiry">
+        <button class="button" type="button" value="all" aria-pressed="true">All links</button>
+        <button class="button" type="button" value="active" aria-pressed="false">Active</button>
+        <button class="button" type="button" value="expiring-soon" aria-pressed="false" aria-describedby="expiry-window">Expiring soon</button>
+        <button class="button" type="button" value="expired" aria-pressed="false">Expired</button>
+      </div>
+      <small id="expiry-window">Active links that expire within the next 7 days.</small>
       <ul id="links"></ul>
       <small id="library-message" role="status"></small>
       <button id="more" class="button" type="button" hidden>Load more</button>

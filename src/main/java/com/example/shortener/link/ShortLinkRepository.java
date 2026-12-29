@@ -20,6 +20,8 @@ class ShortLinkRepository {
 
 	private static final String ACTIVE_LINK =
 			"deleted_at IS NULL AND (expires_at IS NULL OR expires_at > statement_timestamp())";
+	private static final String EXPIRED_LINK =
+			"deleted_at IS NULL AND expires_at <= statement_timestamp()";
 
 	private final JdbcClient jdbc;
 
@@ -78,9 +80,9 @@ class ShortLinkRepository {
 	Optional<Instant> findPastExpiry(UUID owner, ShortCode code, String target) {
 		return jdbc.sql("""
 				SELECT expires_at FROM short_links
-				WHERE owner_id = :owner AND code = :code AND target_url = :target
-				  AND deleted_at IS NULL AND expires_at <= statement_timestamp()
-				""").param("owner", owner).param("code", code.value()).param("target", target)
+				WHERE owner_id = :owner AND code = :code AND target_url = :target AND %s
+				""".formatted(EXPIRED_LINK))
+				.param("owner", owner).param("code", code.value()).param("target", target)
 				.query(OffsetDateTime.class).optional().map(OffsetDateTime::toInstant);
 	}
 
@@ -168,16 +170,27 @@ class ShortLinkRepository {
 				""".formatted(ACTIVE_LINK)).param("owner", owner).param("code", code.value()).query(Boolean.class).single();
 	}
 
-	List<ShortLink> findRecentLinks(UUID owner, ShortCode before, int limit) {
+	List<ShortLink> findRecentLinks(UUID owner, LinkStatusFilter filter, ShortCode before, int limit) {
 		return jdbc.sql("""
 				SELECT code, target_url, created_at, expires_at, title FROM short_links
-				WHERE owner_id = :owner AND deleted_at IS NULL AND (:before = '' OR (created_at, code) < (
-				    SELECT created_at, code FROM short_links WHERE code = :before AND owner_id = :owner
-				))
+				WHERE owner_id = :owner AND %s
+				  AND (:before = '' OR (created_at, code) < (
+				      SELECT created_at, code FROM short_links WHERE code = :before AND owner_id = :owner
+				  ))
 				ORDER BY created_at DESC, code DESC LIMIT :limit
-				""")
+				""".formatted(statusCondition(filter)))
 				.param("owner", owner).param("before", before == null ? "" : before.value()).param("limit", limit)
 				.query(ShortLinkRepository::mapShortLink).list();
+	}
+
+	private static String statusCondition(LinkStatusFilter filter) {
+		return switch (filter) {
+			case ALL -> "deleted_at IS NULL";
+			case ACTIVE -> ACTIVE_LINK;
+			// Seven full days, even across a daylight saving change.
+			case EXPIRING_SOON -> ACTIVE_LINK + " AND expires_at <= statement_timestamp() + INTERVAL '168 hours'";
+			case EXPIRED -> EXPIRED_LINK;
+		};
 	}
 
 	private static ShortLink mapShortLink(ResultSet row, int rowNumber) throws SQLException {

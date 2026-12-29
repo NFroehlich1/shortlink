@@ -66,9 +66,12 @@ public class ShortLinkController {
 	}
 
 	@GetMapping(ApiRoutes.LINKS)
-	ResponseEntity<LinkPage> listRecentLinks(HttpServletRequest request, @RequestParam(defaultValue = "") String before) {
+	ResponseEntity<LinkPage> listRecentLinks(HttpServletRequest request,
+			@RequestParam(defaultValue = "") String before, @RequestParam(required = false) String status) {
+		UUID owner = requireOwner(request);
+		var filter = LinkStatusFilter.parse(status);
 		// The extra row tells us whether another page exists.
-		var rows = service.listRecentLinks(requireOwner(request), before, PAGE_SIZE + 1);
+		var rows = service.listRecentLinks(owner, filter, before, PAGE_SIZE + 1);
 		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(LinkPage.from(rows));
 	}
 
