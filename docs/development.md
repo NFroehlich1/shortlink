@@ -163,6 +163,8 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 Run clock and paging tests with `node src/test/resources/static/linkStateTest.js`.
 
+Deploy the API before the browser assets. `GET /api/config` returns the public origin, `linkPageSize` and `expiringSoonDays`. The same settings drive pagination, the database filter and the browser's deadline checks. The browser rejects invalid limits and offers a retry.
+
 `GET /api/links` accepts one `status` for your undeleted links.
 
 - `all` (default)
@@ -170,15 +172,21 @@ Run clock and paging tests with `node src/test/resources/static/linkStateTest.js
 - `expiring-soon` covers the next 168 hours, including across DST.
 - `expired` includes the deadline.
 
-Pages are live. Each request evaluates the filter at its own database time, returned as `serverTimeMillis` (Unix milliseconds). Deploy the API before the client. Results are ordered by creation time and then code, both descending. Pass `next` as the exclusive `before` cursor with the same filter until `next` is null. A newer link that expires between requests can be above the cursor. Restart without `before` to see it.
+Pages are live. Each request evaluates the filter at its own database time, returned as `serverTimeMillis` (Unix milliseconds). Results are ordered by creation time and then code, both descending. Pass `next` as the exclusive `before` cursor with the same filter until `next` is null. A newer link that expires between requests can be above the cursor. Restart without `before` to see it.
 
 `LinkStatusFilterIntegrationTest` verifies owner isolation, expiry boundaries and cursor behavior when a link changes status between requests.
 
-Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. The server always enforces expiry.
+Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. A backward server correction can move an existing row outside the seven-day window. The browser hides it until it enters the window again. The server always enforces expiry.
 
 HTTP 429 pauses reads for up to five minutes. After sleep, the browser can confirm elapsed time from the Date header of a same-origin HEAD request to the home page. Without a reliable server time, only the monotonic clock counts toward the delay. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
 
-Schedule a maintenance window for V11. Drain writers before startup because the transactional index build blocks writes to short_links. Resume traffic after Flyway completes and readiness passes.
+#### Upgrading from V10
+
+V11 builds `short_links_owner_expiry_idx` concurrently so writers can continue. Keep the adjacent `.sql.conf` file with the migration. Only V11 runs outside a transaction. For a separate Flyway job set `flyway.postgresql.transactional.lock=false` and use a direct or session-pooled PostgreSQL connection. Spring Boot already sets the corresponding session lock. The [V10 upgrade precautions](#upgrading-from-a-single-owner) still apply to older installations.
+
+Monitor `pg_stat_progress_create_index` and allow time for older transactions to finish. If the build fails, stop concurrent migration jobs and inspect `pg_index.indisvalid` and `indisready` for the named index. Have the database owner remove an invalid leftover with `DROP INDEX CONCURRENTLY public.short_links_owner_expiry_idx` outside a transaction. Review any failed Flyway history entry and resolve it before retrying. Verify both flags and run Flyway validation after recovery.
+
+V11 replaces the transactional draft from this PR. If a preview database already applied that draft, its checksum differs. Recreate disposable previews or plan a reviewed reconciliation against a backup before upgrading a persistent preview. Never disable checksum validation.
 
 PostgreSQL 17.12, 100k links, median of three warm first pages for `expiring-soon`. Permanent links 3.244 ms (parallel scan) to 0.020 ms (expiry index), expired 0.031 ms, due in one hour 0.019 ms (creation index).
 
@@ -243,7 +251,7 @@ If a browser cannot parse an older destination, **My links** shows **Destination
 
 For a deployment, use an HTTPS origin in `PUBLIC_BASE_URL`. If you only share redirects, expose only `/r/` through the proxy and keep creation local. Set HSTS at the HTTPS endpoint. The application sets it on direct HTTPS requests. The in-memory quotas reset on restart and apply separately to each instance. For multiple instances, enforce a shared limit at the proxy.
 
-For deployment, provision roles with `db/roles.sql` as the database administrator first. Run the migrations from `src/main/resources/db/migration` as `shortener_migrator` in a separate deployment job. Start the web process with `SPRING_FLYWAY_ENABLED=false`, `app.google.client-id`, `app.google.client-secret`, `PUBLIC_BASE_URL`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME=shortener_app` and `SPRING_DATASOURCE_PASSWORD`. Keep the migration password in the deployment job. If Spring Boot runs the migrations itself, leave Flyway enabled and also supply `SPRING_FLYWAY_USER=shortener_migrator` and `SPRING_FLYWAY_PASSWORD`.
+For deployment, provision roles with `db/roles.sql` as the database administrator first. Run the migrations from `src/main/resources/db/migration` as `shortener_migrator` in a separate deployment job using the [V11 lock settings](#upgrading-from-v10). Start the web process with `SPRING_FLYWAY_ENABLED=false`, `app.google.client-id`, `app.google.client-secret`, `PUBLIC_BASE_URL`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME=shortener_app` and `SPRING_DATASOURCE_PASSWORD`. Keep the migration password in the deployment job. If Spring Boot runs the migrations itself, leave Flyway enabled and also supply `SPRING_FLYWAY_USER=shortener_migrator` and `SPRING_FLYWAY_PASSWORD`.
 
 ## Admin dashboard
 

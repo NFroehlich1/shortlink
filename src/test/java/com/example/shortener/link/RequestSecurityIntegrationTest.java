@@ -64,7 +64,7 @@ class RequestSecurityIntegrationTest extends LinkApiTestSupport {
 	}
 
 	@Test
-	void headersProtectThePageAndConfigOnlyExposesThePublicOrigin() throws Exception {
+	void headersProtectThePageAndConfigOnlyExposesPublicLinkSettings() throws Exception {
 		HttpResponse<String> page = api.get("/");
 		assertThat(page.statusCode()).isEqualTo(200);
 		assertThat(page.headers().firstValue("Content-Security-Policy").orElseThrow())
@@ -74,7 +74,9 @@ class RequestSecurityIntegrationTest extends LinkApiTestSupport {
 		assertThat(page.headers().firstValue("X-Frame-Options")).contains("DENY");
 		assertThat(page.headers().firstValue("Permissions-Policy").orElseThrow()).contains("camera=()");
 		assertThat(json.readTree(api.get("/api/config").body()))
-				.isEqualTo(json.readTree("{\"publicBaseUrl\":\"https://short.example/\"}"));
+				.isEqualTo(json.readTree("""
+						{"publicBaseUrl":"https://short.example/","linkPageSize":20,"expiringSoonDays":7}
+						"""));
 		assertThat(page.body()).contains("Continue with Google").doesNotContain("creation key");
 	}
 

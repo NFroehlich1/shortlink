@@ -3,18 +3,28 @@ import { urlError } from '../../shared/webUrl.js';
 import { normalizeTimestamp, validateLink } from './linkValidation.js';
 
 const availabilityCheckDelayMillis = 450;
-export const pageSize = 20;
+const millisPerDay = 24 * 60 * 60 * 1000;
+let settings;
 
-let publicOrigin;
+export function linkSettings() {
+  if (!settings) throw new Error('Link settings not loaded');
+  return settings;
+}
 
 export async function loadPublicOrigin(signal) {
-  if (publicOrigin) return publicOrigin;
+  if (settings) return settings.publicOrigin;
   const response = await request('/api/config', signal ? { signal } : {});
   if (!response.ok) throw new PageReadError(response);
-  const { publicBaseUrl } = await readJson(response, 200);
+  const { publicBaseUrl, linkPageSize, expiringSoonDays } = await readJson(response, 200);
+  const windowMillis = expiringSoonDays * millisPerDay;
+  if (!Number.isSafeInteger(linkPageSize) || linkPageSize < 1 ||
+      !Number.isSafeInteger(expiringSoonDays) || expiringSoonDays < 1 || !Number.isSafeInteger(windowMillis)) {
+    throw new PageReadError();
+  }
   if (urlError(publicBaseUrl) || !/^https?:\/\/[^/?#]+\/?$/i.test(publicBaseUrl)) throw new Error();
   // Compare responses against the exact spelling of the configured origin (including a default port).
-  publicOrigin = publicBaseUrl.replace(/\/$/, '');
+  const publicOrigin = publicBaseUrl.replace(/\/$/, '');
+  settings = Object.freeze({ publicOrigin, linkPageSize, expiringSoonDays, windowMillis });
   return publicOrigin;
 }
 
@@ -27,8 +37,7 @@ export async function readCreationBody(response) {
 }
 
 export function shortUrlFor(code) {
-  if (!publicOrigin) throw new Error('Public origin not loaded');
-  return publicOrigin + '/r/' + code;
+  return linkSettings().publicOrigin + '/r/' + code;
 }
 
 export function validateResult(link) {
@@ -76,7 +85,7 @@ export function validateListItem(item) {
 export async function readLinkPage(response, before, status) {
   if (!response.ok) throw new PageReadError(response);
   const page = await readJson(response, 200).catch(pageUnavailable);
-  if (!Array.isArray(page?.links) || page.links.length > pageSize) throw new PageReadError();
+  if (!Array.isArray(page?.links) || page.links.length > linkSettings().linkPageSize) throw new PageReadError();
   if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
   const links = page.links.map(validateListItem);
   const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);

@@ -2,7 +2,7 @@ const root = typeof window === 'undefined' ? '../../../main/resources/static/' :
 const { PageReadError } = await import(root + 'features/links/linkApi.js');
 const { createPageFeedback } = await import(root + 'features/links/pageFeedback.js');
 const { ServerClock } = await import(root + 'features/links/linkDeadlines.js');
-const { APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createCooldown, createPageRequests } = await import(root + 'features/links/pageRequests.js');
+const { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createCooldown, createPageRequests } = await import(root + 'features/links/pageRequests.js');
 
 function check(ok, reason) {
   if (!ok) throw new Error(reason);
@@ -54,6 +54,12 @@ function testRefreshWarnings() {
   const notice = { dataset: {} };
   const more = {};
   const feedback = createPageFeedback(notice, more, () => {}, () => '');
+  feedback.failed(INITIAL, null, false);
+  const original = notice.textContent;
+  feedback.clockChanged();
+  check(original && notice.textContent === original && !more.hidden, 'initial failure survives a clock update');
+  feedback.loaded(REFRESH, null);
+  check(!notice.textContent, 'successful first page clears initial failure');
   feedback.failed(REFRESH, null, true);
   feedback.loaded(APPEND, 'next');
   check(notice.textContent.includes('stale'), 'append preserves warning');
@@ -143,30 +149,46 @@ async function testCooldownConfirmation() {
 
 await testCooldownConfirmation();
 
+class TestEvents {
+  #listeners = new Map();
+
+  addEventListener(name, callback) {
+    if (!this.#listeners.has(name)) this.#listeners.set(name, new Set());
+    this.#listeners.get(name).add(callback);
+  }
+
+  removeEventListener(name, callback) {
+    this.#listeners.get(name)?.delete(callback);
+  }
+
+  async dispatch(name) {
+    const listeners = this.#listeners.get(name) ?? [];
+    await Promise.all([...listeners].map(callback => callback()));
+  }
+}
+
 async function testRequests() {
   const { clock, advance } = createTestClock();
-  const handlers = new Map();
-  const events = {
-    addEventListener(name, callback) { handlers.set(name, callback); },
-    removeEventListener(name, callback) {
-      if (handlers.get(name) === callback) handlers.delete(name);
-    }
-  };
-  const view = { ...events, document: { ...events, hasFocus: () => true } };
+  const dialog = new TestEvents();
+  const view = new TestEvents();
+  view.document = Object.assign(new TestEvents(), { hasFocus: () => true });
   let reads = 0;
   let serverTime = Date.UTC(2026, 0, 1);
   const limitedResponse = () => new Response(null, {
     status: 429, headers: { Date: new Date(serverTime).toUTCString(), 'Retry-After': '300' }
   });
   let readTime = async () => serverTime;
-  const requests = createPageRequests(() => reads++, events, clock, view, () => readTime());
+  const requests = createPageRequests(() => reads++, dialog, clock, view, () => readTime());
   const expired = requests.begin(APPEND);
   expired.pageSignal();
   advance(10_000);
   check(expired.current() && !expired.readable(), 'timeout keeps ownership but rejects late data');
-  const pending = requests.begin(REFRESH).pageSignal();
+  const superseded = requests.begin(REFRESH);
+  const pending = superseded.pageSignal();
   const append = requests.begin(APPEND);
   check(pending.aborted, 'append cancels refresh');
+  requests.finish(superseded, FAILED);
+  check(append.readable(), 'late completion keeps the newer request');
   requests.finish(append, FAILED);
   advance(10_000);
   requests.finish(requests.begin(APPEND), COMPLETE);
@@ -195,13 +217,13 @@ async function testRequests() {
   requests.throttle(limited, limitedResponse());
   requests.finish(limited, FAILED);
   clock.sleep(360_000);
-  await handlers.get('focus')();
+  await view.dispatch('focus');
   const premature = requests.begin(APPEND);
   check(premature.throttled, 'a forward clock adjustment cannot release the cooldown');
   requests.finish(premature, BLOCKED);
   clock.sleep(240_000);
   serverTime += 240_000;
-  await handlers.get('focus')();
+  await view.dispatch('focus');
   advance(59_999);
   check(reads === 2, 'remaining cooldown after sleep');
   advance(1);
@@ -211,8 +233,8 @@ async function testRequests() {
   requests.finish(suspended, FAILED);
   clock.sleep(301_000);
   serverTime += 301_000;
-  await handlers.get('visibilitychange')();
-  await handlers.get('focus')();
+  await view.document.dispatch('visibilitychange');
+  await view.dispatch('focus');
   advance(0);
   check(reads === 4, 'one refresh after sleeping through the whole cooldown');
   const offline = requests.begin(REFRESH);
@@ -220,17 +242,27 @@ async function testRequests() {
   requests.finish(offline, FAILED);
   readTime = async () => { throw new Error('offline'); };
   clock.sleep(301_000);
-  await handlers.get('focus')();
-  advance(299_999);
-  check(reads === 4, 'failed confirmation keeps the monotonic deadline');
-  const late = Promise.withResolvers();
-  readTime = () => late.promise;
-  const pendingCheck = handlers.get('focus')();
+  await view.dispatch('focus');
+  let retries = 0;
+  readTime = async () => { retries++; return NaN; };
+  advance(10_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  check(retries === 1, 'one automatic confirmation retry without focus');
+  advance(289_999);
+  check(reads === 4 && retries === 1, 'failed confirmation keeps the monotonic deadline');
+  let resolveTime;
+  const late = new Promise(resolve => { resolveTime = resolve; });
+  readTime = () => late;
+  const pendingCheck = view.dispatch('focus');
   requests.cancel();
-  late.resolve(serverTime + 301_000);
+  resolveTime(serverTime + 301_000);
   await pendingCheck;
   advance(1);
-  check(reads === 4 && !handlers.size, 'late confirmation cannot restart a closed library');
+  await view.dispatch('focus');
+  await view.document.dispatch('visibilitychange');
+  advance(300_000);
+  check(reads === 4, 'late confirmation cannot restart a closed library');
 }
 
 await testRequests();

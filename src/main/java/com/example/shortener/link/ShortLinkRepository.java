@@ -181,6 +181,7 @@ class ShortLinkRepository {
 				ORDER BY created_at DESC, code DESC
 				""".formatted(statusCondition(filter)))
 				.param("owner", owner).param("before", before == null ? "" : before.value()).param("limit", limit)
+				.param("windowHours", LinkStatusFilter.EXPIRING_SOON_WINDOW.toHours())
 				.query(row -> {
 					row.next(); // The clock row survives an empty page.
 					var checkedAt = row.getTimestamp("checked_at").toInstant();
@@ -196,9 +197,9 @@ class ShortLinkRepository {
 		return switch (filter) {
 			case ALL -> "deleted_at IS NULL";
 			case ACTIVE -> ACTIVE_LINK;
-			// Seven full days, even across a daylight saving change.
+			// Use elapsed hours so a daylight-saving transition cannot shift the upper bound.
 			case EXPIRING_SOON -> "deleted_at IS NULL AND expires_at > statement_timestamp() "
-					+ "AND expires_at <= statement_timestamp() + INTERVAL '168 hours'";
+					+ "AND expires_at <= statement_timestamp() + :windowHours * INTERVAL '1 hour'";
 			case EXPIRED -> "deleted_at IS NULL AND expires_at <= statement_timestamp()";
 		};
 	}

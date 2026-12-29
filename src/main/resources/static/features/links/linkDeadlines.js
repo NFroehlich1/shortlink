@@ -1,6 +1,6 @@
 import { dateLabel } from '../../shared/dateFormat.js';
 import { createExpiryTimer } from './linkDisplay.js';
-import { shortUrlFor } from './linkApi.js';
+import { linkSettings, shortUrlFor } from './linkApi.js';
 
 // The database sampled its clock between sending the request and receiving the headers.
 // Intersect those bounds so a slower sample cannot displace a more precise one.
@@ -52,11 +52,12 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     filter = selection;
   }
 
-  function update(row, expired) {
+  function update(row, expired, outsideWindow = false) {
     if (row.classList.contains('expired') !== expired) setExpired(row, expired);
-    if (!filter.hideExpired || row.hidden === expired) return false;
-    if (expired && row.matches(':focus-within')) focusFilter();
-    row.hidden = expired;
+    const hidden = outsideWindow || (filter.hideExpired && expired);
+    if (row.hidden === hidden) return false;
+    if (hidden && row.matches(':focus-within')) focusFilter();
+    row.hidden = hidden;
     return true;
   }
 
@@ -70,12 +71,16 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
   function refresh() {
     const now = server.estimate(clock.performance.now());
     pending.length = 0;
+    const windowMillis = filter.soon ? linkSettings().windowMillis : Infinity;
     let changed = false;
     for (const row of list.querySelectorAll('[data-expires]')) {
       const deadline = Date.parse(row.dataset.expires);
       const expired = filter.expired || deadline <= now;
-      if (!expired) pending.push({ row, deadline });
-      if (update(row, expired)) changed = true;
+      // A backward correction can put a retained row before the start of its window.
+      const entersAt = deadline - windowMillis;
+      if (entersAt > now) pending.push({ row, deadline: entersAt, expired: false });
+      if (!expired) pending.push({ row, deadline, expired: true });
+      if (update(row, expired, entersAt > now)) changed = true;
     }
     pending.sort((a, b) => b.deadline - a.deadline);
     if (changed) onVisibilityChange();
@@ -87,7 +92,8 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     const now = server.estimate(clock.performance.now());
     let changed = false;
     while (pending.length && pending.at(-1).deadline <= now) {
-      if (update(pending.pop().row, true)) changed = true;
+      const { row, expired } = pending.pop();
+      if (update(row, expired)) changed = true;
     }
     if (changed) onVisibilityChange();
     schedule(now);

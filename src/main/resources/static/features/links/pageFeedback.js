@@ -1,14 +1,15 @@
 import { showFeedback } from '../../shared/controls.js';
-import { APPEND, REFRESH } from './pageRequests.js';
+import { INITIAL, APPEND, REFRESH } from './pageRequests.js';
 
 // Loading older rows cannot repair a failed refresh of the rows already on screen.
 export function createPageFeedback(notice, more, load, listMessage, isPaused = () => false) {
+  let initialError = '';
   let refreshWarning = '';
   let appendError = '';
   let clockWarning = '';
 
   function reset() {
-    refreshWarning = appendError = clockWarning = '';
+    initialError = refreshWarning = appendError = clockWarning = '';
     more.hidden = true;
     more.disabled = false;
     more.onclick = null;
@@ -26,7 +27,7 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
   }
 
   function show(message = listMessage(), state = 'empty') {
-    const messages = [refreshWarning, appendError, clockWarning].filter(Boolean);
+    const messages = [initialError, refreshWarning, appendError, clockWarning].filter(Boolean);
     if (!messages.length || state === 'loading') messages.push(message);
     else state = 'error';
     if (isPaused()) messages.push('Updates paused. Reselect a filter to refresh.');
@@ -41,7 +42,10 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
 
   function failed(kind, before, throttled) {
     const message = throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
-    if (kind === REFRESH) {
+    if (kind === INITIAL || initialError) {
+      initialError = message;
+      retry(INITIAL, before);
+    } else if (kind === REFRESH) {
       refreshWarning = message + ' Results may be stale.';
       if (more.hidden) retry(kind, before);
     } else {
@@ -57,7 +61,7 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
   }
 
   function loaded(kind, next) {
-    if (kind !== APPEND) refreshWarning = '';
+    if (kind !== APPEND) initialError = refreshWarning = '';
     if (kind !== REFRESH || !next) appendError = '';
     clockWarning = '';
     if (appendError) retry(APPEND, next);

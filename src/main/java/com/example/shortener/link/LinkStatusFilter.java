@@ -1,7 +1,11 @@
 package com.example.shortener.link;
 
+import java.time.Duration;
+
 enum LinkStatusFilter {
 	ALL("all"), ACTIVE("active"), EXPIRING_SOON("expiring-soon"), EXPIRED("expired");
+
+	static final Duration EXPIRING_SOON_WINDOW = Duration.ofDays(7);
 
 	private final String parameter;
 

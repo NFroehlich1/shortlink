@@ -1,7 +1,7 @@
 import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
-import { listLinks, PageReadError, readLinkPage, shortUrlFor, validateListItem } from './linkApi.js';
+import { linkSettings, listLinks, PageReadError, readLinkPage, shortUrlFor, validateListItem } from './linkApi.js';
 import { createPageFeedback } from './pageFeedback.js';
 import { createLinkDeadlines } from './linkDeadlines.js';
 import { destinationLabel, displayShortUrl } from './linkDisplay.js';
@@ -55,7 +55,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function selectStatus(value) {
     filter = describeFilter(value);
-    find('#expiry-window').hidden = !filter.soon;
+    find('#expiry-window').hidden = true;
     for (const button of filters) button.setAttribute('aria-pressed', button.value === value);
     deadlines.reset(filter);
     list.replaceChildren();
@@ -129,6 +129,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function display(result, kind) {
+    if (filter.soon) {
+      const hint = find('#expiry-window');
+      const days = linkSettings().expiringSoonDays;
+      hint.textContent = days === 1 ? 'Active links that expire within the next day.'
+        : 'Active links that expire within the next ' + days + ' days.';
+      hint.hidden = false;
+    }
     const { links, next } = result;
     if (kind === APPEND) list.append(...links.map(linkRow));
     else render(list, links, records, linkRow, focusFilter);
@@ -203,8 +210,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         if (!hasVisibleLinks() && !more.hidden) more.click();
         deadlines.refresh();
       },
-      onUpdated(item) {
-        const updated = validateListItem(item);
+      onUpdated(response) {
+        const updated = validateListItem(response);
+        // A different tab may have renewed the link while this title was being edited.
+        if (action === 'title' && updated.expiresAt !== item.expiresAt && filter.value !== 'all') {
+          queueMicrotask(focusFilter);
+          return selectStatus(filter.value);
+        }
         if (action === 'expiry') {
           onExpiryChanged(updated);
           if (!row.isConnected || row.hidden || filter.reloadAfterExpiryEdit) {

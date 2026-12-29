@@ -2,7 +2,6 @@ package com.example.shortener.link;
 
 import java.net.URI;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import com.example.shortener.config.ApiRoutes;
@@ -51,9 +50,11 @@ public class ShortLinkController {
 				.build();
 	}
 
+	record PublicLinkSettings(URI publicBaseUrl, int linkPageSize, long expiringSoonDays) {}
+
 	@GetMapping(ApiRoutes.CONFIG)
-	public Map<String, URI> config() {
-		return Map.of("publicBaseUrl", properties.publicBaseUrl());
+	PublicLinkSettings config() {
+		return new PublicLinkSettings(properties.publicBaseUrl(), PAGE_SIZE, LinkStatusFilter.EXPIRING_SOON_WINDOW.toDays());
 	}
 
 	record LinkPage(List<ShortLinkResponse> links, String next, long serverTimeMillis) {

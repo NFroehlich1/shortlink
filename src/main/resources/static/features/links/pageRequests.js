@@ -88,7 +88,7 @@ export function createCooldown(now, drift, readTime) {
     nextAttempt = 0;
   }
 
-  async function confirm(onConfirmed) {
+  async function confirm(onConfirmed, onFailure) {
     if (remaining() <= 0 || confirmation || now() < nextAttempt) return false;
     if (!Number.isFinite(serverDeadline) || Math.abs(drift() - offset) <= 1_000) return false;
     nextAttempt = now() + requestTimeoutMillis;
@@ -97,7 +97,10 @@ export function createCooldown(now, drift, readTime) {
     const timestamp = await reading.catch(() => NaN);
     if (confirmation !== reading) return false;
     confirmation = null;
-    if (!Number.isFinite(timestamp)) return false;
+    if (!Number.isFinite(timestamp)) {
+      onFailure?.();
+      return false;
+    }
     offset = drift();
     nextAttempt = 0;
     until = Math.min(until, now() + (serverDeadline - timestamp));
@@ -118,11 +121,12 @@ export function createCooldown(now, drift, readTime) {
   return { remaining, throttle, confirm, cancelConfirmation, reset };
 }
 
-// One timer per list. Page timeouts replace polling until the request finishes.
+// Page timeouts replace polling until the request finishes.
 export function createPageRequests(refresh, dialog, clock, view = window, serverTime = readServerTime) {
   const { document } = view;
   let active;
   let timer;
+  let confirmationRetry;
   let refreshRemaining = () => 0;
   let recovering = false;
   let clockOffset;
@@ -141,7 +145,20 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   const cooldown = createCooldown(now, drift, serverTime);
 
   function checkCooldown() {
-    if (ready()) return cooldown.confirm(schedule);
+    if (!ready()) return;
+    return cooldown.confirm(schedule, () => {
+      if (cooldown.remaining() <= requestTimeoutMillis) return;
+      clock.clearTimeout(confirmationRetry);
+      // Retry once without requiring a second focus event. The original deadline stays armed.
+      confirmationRetry = clock.setTimeout(() => {
+        if (ready()) cooldown.confirm(schedule);
+      }, requestTimeoutMillis);
+    });
+  }
+
+  function listenForReturn(listener) {
+    view.addEventListener('focus', listener);
+    document.addEventListener('visibilitychange', listener);
   }
 
   function checkClock() {
@@ -153,20 +170,18 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     active?.controller.abort();
     active = null;
     clock.clearTimeout(timer);
-    view.removeEventListener('focus', checkClock);
-    document.removeEventListener('visibilitychange', checkClock);
-    view.removeEventListener('focus', checkCooldown);
-    document.removeEventListener('visibilitychange', checkCooldown);
-    view.removeEventListener('focus', resume);
-    document.removeEventListener('visibilitychange', resume);
+    clock.clearTimeout(confirmationRetry);
+    for (const listener of [checkClock, checkCooldown, resume]) {
+      view.removeEventListener('focus', listener);
+      document.removeEventListener('visibilitychange', listener);
+    }
     dialog.removeEventListener('close', resume);
   }
 
   function schedule() {
     const remaining = cooldown.remaining();
     if (remaining > 0) {
-      view.addEventListener('focus', checkCooldown);
-      document.addEventListener('visibilitychange', checkCooldown);
+      listenForReturn(checkCooldown);
     }
     clock.clearTimeout(timer);
     const delay = Math.max(0, refreshRemaining(), remaining);
@@ -176,8 +191,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   function resume() {
     if (cooldown.remaining() > 0) return schedule();
     if (ready()) return refresh();
-    view.addEventListener('focus', resume);
-    document.addEventListener('visibilitychange', resume);
+    listenForReturn(resume);
     dialog.addEventListener('close', resume);
   }
 
@@ -201,6 +215,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   }
 
   function finish(request, outcome, paused) {
+    if (request !== active) return;
     clock.clearTimeout(timer);
     active = null;
     if (!outcome || (outcome === COMPLETE && slept(request.started))) return resume();
@@ -213,8 +228,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     if (outcome === COMPLETE) {
       cooldown.reset();
       clockOffset = drift();
-      view.addEventListener('focus', checkClock);
-      document.addEventListener('visibilitychange', checkClock);
+      listenForReturn(checkClock);
       if (paused) {
         recovering = false;
         return watchClock();

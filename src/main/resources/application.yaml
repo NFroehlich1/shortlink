@@ -1,6 +1,10 @@
 spring:
   application:
     name: url-shortener
+  flyway:
+    postgresql:
+      # V11 builds its index outside a transaction. Keep Flyway's lock on the session.
+      transactional-lock: false
   mvc:
     problemdetails:
       enabled: true
