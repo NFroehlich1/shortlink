@@ -1,4 +1,6 @@
 const root = typeof window === 'undefined' ? '../../../main/resources/static/' : '/';
+const { PageReadError } = await import(root + 'features/links/linkApi.js');
+const { createPageFeedback } = await import(root + 'features/links/pageFeedback.js');
 const { ServerClock } = await import(root + 'features/links/linkDeadlines.js');
 const { APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createPageRequests } = await import(root + 'features/links/pageRequests.js');
 
@@ -21,47 +23,110 @@ function testServerClock() {
   check(server.estimate(12_800) === 40_100, 'allow clock correction');
 }
 
+async function testUniqueRows() {
+  const pages = new LinkPages();
+  const request = { kind: REFRESH, readable: () => true };
+  const first = { code: 'first' };
+  const second = { code: 'second' };
+  pages.commit(REFRESH, { depth: 3, links: [first] });
+
+  async function expectDuplicate(before, read) {
+    try {
+      await pages.read(request, before, read);
+    } catch (error) {
+      if (error instanceof PageReadError) return;
+      throw error;
+    }
+    throw new Error('accepted duplicate row');
+  }
+
+  await expectDuplicate(null, () => ({ links: [first, first] }));
+  await expectDuplicate(null, cursor => ({ links: [first], next: cursor ? null : first.code }));
+  request.kind = APPEND;
+  await expectDuplicate(first.code, () => ({ links: [first] }));
+  check(!pages.paused, 'invalid page did not change depth');
+  const result = await pages.read(request, first.code, () => ({ links: [second] }));
+  pages.commit(APPEND, result);
+  check(pages.paused, 'pause after fourth page');
+}
+
+function testRefreshWarnings() {
+  const notice = { dataset: {} };
+  const more = {};
+  const feedback = createPageFeedback(notice, more, () => {}, () => '');
+  feedback.failed(REFRESH, null, true);
+  feedback.loaded(APPEND, 'next');
+  check(notice.textContent.includes('stale'), 'append preserves warning');
+  feedback.failed(APPEND, 'next', false);
+  feedback.loaded(REFRESH, 'moved');
+  check(!notice.textContent.includes('stale') && more.textContent === 'Try again', 'only refresh recovered');
+  feedback.loaded(APPEND, null);
+  check(!notice.textContent && more.hidden, 'append recovered');
+}
+
 testServerClock();
-const pages = new LinkPages();
-pages.commit(APPEND, { depth: 3 });
-pages.failed(APPEND, 'retry');
-pages.commit(REFRESH, { depth: 3, next: 'next' });
-check(!pages.paused && pages.appendError === 'retry', 'retry remains available');
-pages.commit(APPEND, { depth: 4 });
-check(pages.paused && !pages.appendError, 'pause after fourth page');
+await testUniqueRows();
+testRefreshWarnings();
 
 export function createTestClock() {
   let now = 0;
   let wall = 0;
   const timers = new Map();
+  let nextId = 0;
   const clock = {
     performance: { now: () => now },
     sleep(ms) { wall += ms; },
     Date: { now: () => now + wall },
     setTimeout(run, delay) {
-      timers.set(run, now + delay);
-      return run;
+      const id = ++nextId;
+      timers.set(id, { run, due: now + delay });
+      return id;
     },
-    clearTimeout(run) { timers.delete(run); }
+    clearTimeout(id) { timers.delete(id); }
   };
-  const wait = run => timers.get(run) - now;
+  const callbacks = () => Array.from(timers.values(), timer => timer.run);
+  const wait = run => {
+    const matches = [...timers.values()].filter(timer => timer.run === run);
+    check(matches.length === 1, 'expected one pending timer for this callback');
+    return matches[0].due - now;
+  };
   function advance(ms) {
     const end = now + ms;
     while (timers.size) {
-      const [run, due] = [...timers].sort((a, b) => a[1] - b[1])[0];
+      const [id, { run, due }] = [...timers].sort((a, b) => a[1].due - b[1].due)[0];
       if (due > end) break;
-      timers.delete(run);
+      timers.delete(id);
       now = due;
       run();
     }
     now = end;
   }
-  return { clock, timers, wait, advance };
+  return { clock, timers, callbacks, wait, advance };
 }
+
+function testIndependentTimers() {
+  const { clock, advance, timers } = createTestClock();
+  let calls = 0;
+  const run = () => calls++;
+  const first = clock.setTimeout(run, 10);
+  clock.setTimeout(run, 20);
+  check(timers.size === 2, 'same callback has two timers');
+  clock.clearTimeout(first);
+  advance(20);
+  check(calls === 1, 'cancel only the first timer');
+}
+
+testIndependentTimers();
 
 function testRequests() {
   const { clock, advance } = createTestClock();
-  const events = { addEventListener() {}, removeEventListener() {} };
+  const handlers = new Map();
+  const events = {
+    addEventListener(name, callback) { handlers.set(name, callback); },
+    removeEventListener(name, callback) {
+      if (handlers.get(name) === callback) handlers.delete(name);
+    }
+  };
   const view = { ...events, document: { ...events, hasFocus: () => true } };
   let reads = 0;
   const requests = createPageRequests(() => reads++, events, clock, view);
@@ -84,7 +149,17 @@ function testRequests() {
   requests.finish(blocked, BLOCKED);
   advance(1_000);
   check(reads === 2, 'bounded cooldown');
+  const limited = requests.begin(REFRESH);
+  requests.throttle(limited, new Response(null, { headers: { 'Retry-After': '300' } }));
+  requests.finish(limited, FAILED);
+  clock.sleep(240_000);
+  handlers.get('focus')();
+  advance(59_999);
+  check(reads === 2, 'remaining cooldown after sleep');
+  advance(1);
+  check(reads === 3, 'sleep counts toward cooldown');
   requests.cancel();
+  check(!handlers.size, 'listeners released');
 }
 
 testRequests();

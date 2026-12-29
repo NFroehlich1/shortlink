@@ -52,6 +52,26 @@ async function testLinkLibrary() {
   check(codes.length === new Set(codes).size && $('#more').hidden, 'no duplicates');
 }
 
+async function testOriginRetry() {
+  // A separate module instance starts with an empty origin cache.
+  const api = await import('/features/links/linkApi.js?cold');
+  const calls = [];
+  window.fetch = async path => {
+    calls.push(path);
+    if (calls.length === 1) return new Response(null, { status: 503 });
+    if (path === '/api/config') return Response.json({ publicBaseUrl: 'https://example.org' });
+    return Response.json({ links: [], serverTimeMillis: Date.now() });
+  };
+  try {
+    const failure = await api.listLinks().catch(error => error);
+    check(failure instanceof api.PageReadError, 'retry missing config');
+    const response = await api.listLinks();
+    check(response.ok && calls.join() === '/api/config,/api/config,/api/links', 'retry config before listing');
+  } finally {
+    window.fetch = realFetch;
+  }
+}
+
 async function testStatusFilters() {
   page.dataset.stage = 'link status filters';
   const filters = $('#link-status');
@@ -118,7 +138,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
   const list = find('#links');
   const rows = list.children;
   const notice = find('#library-message');
-  const { clock, timers, wait, advance } = createTestClock();
+  const { clock, timers, callbacks, wait, advance } = createTestClock();
   let server = Date.UTC(2020, 0, 1);
   const deadline = ms => new Date(server + clock.performance.now() + ms);
   const link = (code, lifetime = 120_000) => ({
@@ -151,7 +171,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
   async function select(status) {
     find('[value=' + status + ']').click();
     await until(() => !more.disabled, library);
-    refresh = [...timers.keys()].find(run => [60_000, 300_000].includes(wait(run)));
+    refresh = callbacks().find(run => [60_000, 300_000].includes(wait(run)));
   }
 
   async function showTwoPages(count) {
@@ -244,7 +264,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     check(!reads && rows.length === 40 && wait(refresh) >= 8_000, 'honor Retry-After');
     failure = null;
     advance(wait(refresh));
-    await until(() => timers.has(refresh), library);
+    await until(() => callbacks().includes(refresh), library);
     check(reads === 2 && find('.rename:focus'), 'displayed depth');
   }
 
@@ -262,7 +282,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     data[60] = link('last');
     await more.onclick();
     check(rows.length === 80 && notice.textContent.includes('paused'), 'bounded refresh');
-    const watcher = [...timers.keys()].find(callback => wait(callback) === 60_000);
+    const watcher = callbacks().find(callback => wait(callback) === 60_000);
     reads = 0;
     await watcher();
     check(!reads, 'no deep polling');
@@ -297,7 +317,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     async function wake() {
       clock.sleep(31_000);
       window.dispatchEvent(new Event('focus'));
-      await until(() => timers.has(refresh), library);
+      await until(() => callbacks().includes(refresh), library);
     }
     await wake();
     check(timers.size === 2 && !find('.copy').disabled, 'clock jump');
@@ -334,7 +354,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     }
     data[0].title = 'From refresh';
     advance(wait(refresh));
-    await until(() => timers.has(refresh), library);
+    await until(() => callbacks().includes(refresh), library);
     check(rows[0].textContent.includes('From refresh'), 'refresh survives repeated failed appends');
     failure = null;
     await more.onclick();
@@ -355,8 +375,15 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     await select('active');
     check(!rows.length && !more.hidden && notice.dataset.state === 'error', 'invalid response can be retried');
     data = [link('valid')];
-    list.replaceChildren = () => { throw new Error('private error'); };
+    list.querySelectorAll = () => { throw new Error('deadline failure'); };
     await more.onclick();
+    delete list.querySelectorAll;
+    check(stopped() && !more.disabled, 'restore controls and release timers on deadline error');
+
+    await select('active');
+    data[0].title = 'Force replacement';
+    list.replaceChildren = () => { throw new Error('private error'); };
+    await refresh();
     check(stopped(), 'render failure');
   }
 
@@ -811,6 +838,7 @@ async function testSignOut() {
 
 try {
   await testLinkLibrary();
+  await testOriginRetry();
   await testStatusFilters();
   const { createTestClock } = await import('./linkStateTest.js');
   await testFilterClock(createTestClock);

@@ -6,9 +6,9 @@ const availabilityCheckDelayMillis = 450;
 
 let publicOrigin;
 
-export async function loadPublicOrigin() {
+export async function loadPublicOrigin(signal) {
   if (publicOrigin) return publicOrigin;
-  const { publicBaseUrl } = await readJson(await request('/api/config'), 200);
+  const { publicBaseUrl } = await readJson(await request('/api/config', signal ? { signal } : {}), 200);
   if (urlError(publicBaseUrl) || !/^https?:\/\/[^/?#]+\/?$/i.test(publicBaseUrl)) throw new Error();
   // Compare responses against the exact spelling of the configured origin (including a default port).
   publicOrigin = publicBaseUrl.replace(/\/$/, '');
@@ -35,14 +35,18 @@ export function validateResult(link) {
 
 export class PageReadError extends Error {}
 
+function pageUnavailable() {
+  throw new PageReadError();
+}
+
 export async function listLinks(before, status = 'all', signal) {
-  await loadPublicOrigin();
+  await loadPublicOrigin(signal).catch(pageUnavailable);
   const query = new URLSearchParams();
   if (status !== 'all') query.set('status', status);
   if (before) query.set('before', before);
   const params = query.toString();
   const path = params ? '/api/links?' + params : '/api/links';
-  return request(path, { credentials: 'same-origin', signal }).catch(() => { throw new PageReadError(); });
+  return request(path, { credentials: 'same-origin', signal }).catch(pageUnavailable);
 }
 
 export function updateLink(code, action, value) {

@@ -1,4 +1,5 @@
 import { requestTimeoutMillis } from '../../core/http.js';
+import { PageReadError } from './linkApi.js';
 
 const intervalMillis = 60_000;
 const maxRetryMillis = 5 * intervalMillis;
@@ -13,32 +14,35 @@ const livePageLimit = 3;
 
 export class LinkPages {
   #shown = 0;
-  #appendError = '';
+  #codes = new Set();
 
   get paused() {
     return this.#shown > livePageLimit;
   }
 
-  get appendError() {
-    return this.#appendError;
-  }
-
-  failed(kind, message) {
-    if (kind === APPEND) this.#appendError = message;
-  }
-
-  commit(kind, { depth, next }) {
+  commit(kind, { depth, links }) {
     this.#shown = depth;
-    if (kind !== REFRESH || !next) this.#appendError = '';
+    if (kind !== APPEND) this.#codes.clear();
+    for (const link of links) this.#codes.add(link.code);
+  }
+
+  remove(code) {
+    this.#codes.delete(code);
   }
 
   async read(request, before, fetchPage) {
     const links = [];
+    const seen = new Set();
     let depth = before ? this.#shown + 1 : 1;
     while (request.readable()) {
       const page = await fetchPage(before, request);
       if (!page || !request.readable()) return;
-      links.push(...page.links);
+      for (const link of page.links) {
+        const alreadyShown = request.kind === APPEND && this.#codes.has(link.code);
+        if (alreadyShown || seen.has(link.code)) throw new PageReadError();
+        seen.add(link.code);
+        links.push(link);
+      }
       if (!page.next || depth >= this.#shown) return { links, next: page.next, depth };
       before = page.next;
       depth++;
@@ -51,15 +55,22 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
   const { document } = view;
   let active;
   let timer;
-  let refreshDue = 0;
+  let refreshRemaining = () => 0;
   let recovering = false;
   let clockOffset;
-  let blockedUntil = 0;
+  let cooldownRemaining = () => 0;
   let penalty = 0;
   const now = () => clock.performance.now();
   const drift = () => clock.Date.now() - now();
   const slept = start => Math.abs(drift() - start) > 1_000;
   const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
+
+  // The monotonic clock protects against backward jumps. Wall time includes suspended tabs.
+  function countdown(delay) {
+    const started = now();
+    const wall = clock.Date.now();
+    return () => delay - Math.max(now() - started, clock.Date.now() - wall);
+  }
 
   function throttle(request, response) {
     request.throttled = true;
@@ -68,7 +79,7 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
     const start = Date.parse(response.headers.get('Date')) || clock.Date.now();
     const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - start;
     const retryMillis = Math.min(delay || 0, maxRetryMillis);
-    blockedUntil = now() + Math.max(penalty * 1000, retryMillis);
+    cooldownRemaining = countdown(Math.max(penalty * 1000, retryMillis));
   }
 
   function checkClock() {
@@ -80,20 +91,26 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
     active = null;
     clock.clearTimeout(timer);
     view.removeEventListener('focus', checkClock);
+    view.removeEventListener('focus', schedule);
+    document.removeEventListener('visibilitychange', schedule);
     view.removeEventListener('focus', resume);
     document.removeEventListener('visibilitychange', resume);
     dialog.removeEventListener('close', resume);
   }
 
   function schedule() {
-    const deadline = Math.max(refreshDue, blockedUntil);
+    const cooldown = cooldownRemaining();
+    if (cooldown > 0) {
+      view.addEventListener('focus', schedule);
+      document.addEventListener('visibilitychange', schedule);
+    }
     clock.clearTimeout(timer);
-    const delay = Math.max(0, deadline - now());
+    const delay = Math.max(0, refreshRemaining(), cooldown);
     timer = clock.setTimeout(resume, delay);
   }
 
   function resume() {
-    if (now() < blockedUntil) return schedule();
+    if (cooldownRemaining() > 0) return schedule();
     if (ready()) return refresh();
     view.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);
@@ -110,7 +127,7 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
     }
     const current = () => controller === active?.controller;
     const readable = () => current() && (kind !== REFRESH || ready());
-    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled: now() < blockedUntil };
+    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled: cooldownRemaining() > 0 };
     return active;
   }
 
@@ -126,7 +143,7 @@ export function createPageRequests(refresh, dialog, clock, view = window) {
     if (outcome === BLOCKED) return schedule();
     // Keep the first recovery deadline across manual retries, including success.
     if (request.kind !== APPEND || (!recovering && outcome === FAILED)) {
-      refreshDue = now() + intervalMillis;
+      refreshRemaining = countdown(intervalMillis);
       recovering = request.kind === APPEND;
     }
     if (outcome === COMPLETE) {

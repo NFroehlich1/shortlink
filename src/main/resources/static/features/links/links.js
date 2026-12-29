@@ -3,6 +3,7 @@ import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, PageReadError, shortUrlFor } from './linkApi.js';
+import { createPageFeedback } from './pageFeedback.js';
 import { createLinkDeadlines } from './linkDeadlines.js';
 import { destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { validateLink } from './linkValidation.js';
@@ -28,6 +29,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const list = find('#links');
   const more = find('#more');
   const notice = find('#library-message');
+  const feedback = createPageFeedback(notice, more, load, listMessage);
   const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility);
   const dialog = adapters.dialog ?? document.querySelector('#manage');
   const requests = createPageRequests(() => load(REFRESH), dialog, clock);
@@ -55,9 +57,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     requests.cancel();
     deadlines.reset();
     list.replaceChildren();
-    more.onclick = null;
-    showFeedback(notice, '');
-    library.hidden = more.hidden = true;
+    feedback.reset();
+    library.hidden = true;
   }
 
   function selectStatus(value) {
@@ -66,7 +67,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     for (const button of filters) button.setAttribute('aria-pressed', button.value === status);
     deadlines.reset(status);
     list.replaceChildren();
-    more.hidden = true;
+    feedback.reset();
     pages = new LinkPages();
     return load(INITIAL);
   }
@@ -75,20 +76,17 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     const request = requests.begin(kind);
     const restoreFocus = more.matches(':focus');
     const clockOnly = kind === REFRESH && pages.paused;
-    if (kind !== REFRESH || retry) {
-      more.disabled = true;
-      showFeedback(notice, 'Loading links…', 'loading');
-    }
+    if (kind !== REFRESH || retry) feedback.loading();
     let outcome;
     try {
       if (request.throttled) {
         outcome = BLOCKED;
-        return reportReadFailure(kind, before, true);
+        return feedback.failed(kind, before, true);
       }
       if (clockOnly) {
         await readPage('', request);
         if (!request.current()) return;
-        showRefreshStatus();
+        feedback.clockChanged();
       } else {
         const result = await pages.read(request, before, readPage);
         if (!result || !request.readable()) return;
@@ -99,50 +97,35 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!request.current()) return;
       if (!(error instanceof PageReadError)) return reportDisplayFailure(error);
       outcome = FAILED;
-      if (clockOnly) showRefreshStatus('Expiry times may be stale. Retrying…');
-      else reportReadFailure(kind, before, request.throttled);
+      if (clockOnly) feedback.clockChanged('Expiry times may be stale. Retrying…');
+      else feedback.failed(kind, before, request.throttled);
     } finally {
       if (request.current()) finishLoad(request, outcome, restoreFocus);
     }
   }
 
   function finishLoad(request, outcome, restoreFocus) {
-    deadlines.refresh();
+    try {
+      deadlines.refresh();
+    } catch (error) {
+      return reportDisplayFailure(error);
+    } finally {
+      more.disabled = false;
+    }
     requests.finish(request, outcome, pages.paused);
-    more.disabled = false;
     if (restoreFocus && document.activeElement === document.body) {
       if (more.hidden) focusFilter();
       else more.focus();
     }
   }
 
-  function reportReadFailure(kind, before, throttled) {
-    const message = throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
-    if (kind === REFRESH && !more.hidden) {
-      return showRefreshStatus(message + ' Results may be stale.');
-    }
-    pages.failed(kind, message);
-    offerRetry(kind, before, message);
-  }
-
   function reportDisplayFailure(error) {
     console.error('Link display failed', error instanceof TypeError ? 'TypeError' : 'Unexpected error');
     requests.cancel();
+    deadlines.reset();
     more.disabled = false;
     more.hidden = true;
     showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
-  }
-
-  function showRefreshStatus(warning) {
-    const message = [pages.appendError, warning].filter(Boolean).join(' ');
-    showFeedback(notice, message || listMessage(), message ? 'error' : 'info');
-  }
-
-  function offerRetry(kind, before, message) {
-    showFeedback(notice, message, 'error');
-    more.textContent = 'Try again';
-    more.hidden = false;
-    more.onclick = () => load(kind, before, { retry: true });
   }
 
   function display(result, kind) {
@@ -150,12 +133,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (kind === APPEND) list.append(...links.map(linkRow));
     else render(list, links, records, linkRow, focusFilter);
     pages.commit(kind, result);
-    if (pages.appendError) return offerRetry(APPEND, next, pages.appendError);
     if (!next && more.matches(':focus')) focusFilter();
-    more.hidden = !next;
-    showFeedback(notice, listMessage(), 'empty');
-    more.textContent = 'Load more';
-    more.onclick = next && (() => load(APPEND, next));
+    feedback.loaded(kind, next);
   }
 
   function focusFilter() {
@@ -224,8 +203,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       renewing: row.classList.contains('expired'),
       onRemoved(message) {
         row.remove();
+        pages.remove(item.code);
         onDeleted(item.code);
-        showFeedback(notice, message);
+        feedback.show(message, 'info');
         if (!hasVisibleLinks() && !more.hidden) more.click();
         deadlines.refresh();
       },
@@ -237,9 +217,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
             queueMicrotask(focusFilter);
             return selectStatus(status);
           }
-          showFeedback(notice, updated.expiresAt ? 'Expiry updated.' : 'This link no longer expires.', 'success');
+          feedback.show(updated.expiresAt ? 'Expiry updated.' : 'This link no longer expires.', 'success');
         } else {
-          showFeedback(notice, updated.title ? 'Title saved.' : 'Title removed.', 'success');
+          feedback.show(updated.title ? 'Title saved.' : 'Title removed.', 'success');
         }
         const replacement = linkRow(updated);
         row.replaceWith(replacement);
@@ -254,7 +234,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function updateVisibility() {
-    if (!['error', 'loading'].includes(notice.dataset.state)) showFeedback(notice, listMessage(), 'empty');
+    if (!['error', 'loading'].includes(notice.dataset.state)) feedback.show();
   }
 
   return { show, hide };
