@@ -1,0 +1,9 @@
+@layer base {
+  h1 { margin: 0; font-size: clamp(2rem, 10.9vw, 5rem); line-height: 1.08; letter-spacing: -.035em; word-spacing: .04em; font-weight: 650 }
+  em { color: var(--color-accent); font: italic 1.1em/1 Georgia, "Times New Roman", serif; letter-spacing: -.045em }
+  p { margin: var(--space-4) 0 2.5rem; color: var(--color-text-muted); font-size: clamp(1rem, 2vw, 1.125rem); text-wrap: balance }
+  a { color: var(--color-accent); font-weight: 600; overflow-wrap: anywhere; text-underline-offset: .2em }
+  @media (max-width: 34rem) {
+    p { margin: var(--space-3) auto 1.7rem }
+  }
+}

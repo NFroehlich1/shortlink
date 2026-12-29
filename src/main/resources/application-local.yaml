@@ -1,0 +1,15 @@
+server:
+  address: 127.0.0.1
+
+management:
+  server.port: 8081
+
+spring:
+  web.resources.cache.cachecontrol.no-cache: true
+  config:
+    import: "configtree:./.secrets/config/"
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:5432/shortener
+    username: shortener_app
+  flyway:
+    user: shortener_migrator

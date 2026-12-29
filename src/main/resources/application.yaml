@@ -1,0 +1,44 @@
+spring:
+  application:
+    name: url-shortener
+  mvc:
+    problemdetails:
+      enabled: true
+  servlet:
+    multipart:
+      enabled: false
+
+server:
+  servlet:
+    session:
+      timeout: 15m
+      tracking-modes: cookie
+      persistent: false
+      cookie:
+        name: __Secure-Shortlink
+        path: /api/
+        http-only: true
+        secure: true
+        same-site: strict
+        max-age: 15m
+
+management:
+  metrics.distribution.percentiles.http.server.requests: 0.5,0.95,0.99
+  server:
+    address: 127.0.0.1
+    port: -1
+  endpoints:
+    access.default: none
+    web:
+      exposure.include: health,metrics
+      discovery.enabled: false
+    jmx.exposure.exclude: "*"
+  endpoint:
+    health:
+      access: read-only
+      show-details: never
+      show-components: never
+    metrics.access: read-only
+
+app:
+  public-base-url: ${PUBLIC_BASE_URL:http://localhost:8080}

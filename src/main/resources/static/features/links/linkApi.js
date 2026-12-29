@@ -1,0 +1,73 @@
+import { request, readJson } from '../../core/http.js';
+import { urlError } from '../../shared/webUrl.js';
+import { validateLink } from './linkValidation.js';
+
+const availabilityCheckDelayMillis = 450;
+
+let publicOrigin;
+
+export async function loadPublicOrigin() {
+  if (publicOrigin) return publicOrigin;
+  const { publicBaseUrl } = await readJson(await request('/api/config'), 200);
+  if (urlError(publicBaseUrl) || !/^https?:\/\/[^/?#]+\/?$/i.test(publicBaseUrl)) throw new Error();
+  // Compare responses against the exact spelling of the configured origin (including a default port).
+  publicOrigin = publicBaseUrl.replace(/\/$/, '');
+  return publicOrigin;
+}
+
+// Only creation and conflict responses can supply a link to display.
+export async function readCreationBody(response) {
+  if (response.status === 201) return readJson(response, 201);
+  if (response.status === 409) return readJson(response, 409, 'application/problem+json');
+  if (response.status === 400 || response.status === 500) return response.json().catch(() => null);
+  return null;
+}
+
+export function shortUrlFor(code) {
+  if (!publicOrigin) throw new Error('Public origin not loaded');
+  return publicOrigin + '/r/' + code;
+}
+
+export function validateResult(link) {
+  validateLink(link);
+  if (link.shortUrl !== shortUrlFor(link.code)) throw new Error('Unexpected short URL');
+}
+
+export async function listLinks(before) {
+  await loadPublicOrigin();
+  const path = '/api/links' + (before ? '?before=' + encodeURIComponent(before) : '');
+  return request(path, { credentials: 'same-origin' });
+}
+
+export function updateLink(code, action, value) {
+  const path = '/api/links/' + code;
+  if (action === 'delete') return request(path, { method: 'DELETE', credentials: 'same-origin' });
+  const body = action === 'title' ? { title: value } : { validFor: value };
+  return request(path + '/' + action, {
+    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+}
+
+// Availability is a hint. Only the database can reserve the code or title on save.
+export function availabilityCheck(field, session) {
+  let timer;
+  let revision = 0;
+  function cancel() {
+    revision++;
+    clearTimeout(timer);
+  }
+  function schedule(body, report) {
+    const current = revision;
+    timer = setTimeout(async () => {
+      try {
+        const response = await request('/api/links/' + field + '-check', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (session.signedIn && current === revision && [204, 409].includes(response.status)) report(response.status === 204);
+      } catch { /* Saving still checks availability. */ }
+    }, availabilityCheckDelayMillis);
+  }
+  return { cancel, schedule };
+}

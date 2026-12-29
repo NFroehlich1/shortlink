@@ -1,0 +1,30 @@
+@layer components {
+  input { width: 100%; min-width: 0; color: var(--color-text); padding: .85rem 0; caret-color: var(--color-accent); outline: none }
+  input:not(:focus) { text-overflow: ellipsis }
+  input::placeholder { color: var(--color-text-muted); opacity: 1 }
+  .text-field { border: 1px solid var(--color-border); border-radius: var(--radius-control); padding: .8rem }
+  .text-field[aria-invalid] { border-color: var(--color-error); outline-color: var(--color-error) }
+  .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: .45rem }
+  .presets button, .custom > * {
+    border: 1px solid var(--color-border); border-radius: .7rem; min-height: var(--control-height); padding: .4rem;
+  }
+  .presets button { font-size: .875rem; font-weight: 500; gap: .45rem }
+  .presets button:is([value=never], [value=custom]) { grid-column: 1 / -1 }
+  .presets button:hover { color: var(--color-accent); border-color: var(--color-accent) }
+  .presets button[aria-pressed=true] {
+    background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+    color: var(--color-accent); border-color: var(--color-accent); font-weight: 650;
+  }
+  .presets svg { width: 1.1rem }
+  .custom:not([hidden]) { display: flex; align-items: center; gap: .45rem }
+  .custom { margin-top: var(--space-3) }
+  .custom input { flex: 1; text-align: center; appearance: textfield }
+  .custom input::-webkit-inner-spin-button { appearance: none }
+  .custom select { cursor: pointer; flex: 1; min-width: 6.5rem }
+  .duration small:not(:empty) { display: block; margin-top: var(--space-2); color: var(--color-error); text-align: left }
+  .custom button[type=submit] { min-height: var(--control-height); padding: 0 .85rem; font-size: .9rem; border-radius: .7rem }
+  @media (max-width: 23rem) {
+    .custom select { min-width: 5.75rem }
+    .presets button { font-size: .8rem }
+  }
+}

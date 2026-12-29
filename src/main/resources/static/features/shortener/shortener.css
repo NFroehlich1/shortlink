@@ -1,0 +1,138 @@
+@layer features {
+  .plane { display: block; width: clamp(10rem, 19vw, 14rem); margin: 0 auto 1.25rem; color: var(--color-accent) }
+  #shorten, #result:not([hidden]) { display: flex; align-items: center }
+  #shorten {
+    --accent: var(--color-accent);
+    flex-wrap: wrap;
+    padding: var(--space-2);
+    gap: var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-panel);
+    box-shadow: 0 14px 40px #203b8012, 0 3px 8px #203b8008;
+  }
+  #shorten:has(input:focus) {
+    border-color: var(--accent);
+    outline: 3px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  #shorten label:focus-within { color: var(--accent) }
+  #shorten label { flex: 1; min-width: 0; padding: 0 .9rem; gap: .85rem; color: var(--color-text-muted) }
+
+  /* Optional public alias */
+  #add-alias, #clear-alias {
+    min-height: var(--control-height); padding: 0 .65rem; gap: .4rem; font-size: .9rem;
+    font-weight: 500; color: var(--color-text-muted); border-radius: var(--radius-control);
+  }
+  #add-alias svg, #clear-alias svg { width: 1.1rem }
+  #add-alias:hover, #clear-alias:hover { color: var(--color-accent); background: var(--color-surface-tint) }
+  #new-alias:not([hidden]) {
+    display: flex; align-items: center; flex-wrap: wrap; flex-basis: 100%; order: 1;
+    border-top: 1px solid var(--color-border);
+  }
+  #shorten #new-alias label { gap: 0 }
+  #alias-prefix { display: flex; flex: none; max-width: 48%; color: var(--color-text-muted); white-space: nowrap }
+  #alias-prefix span { overflow: hidden; text-overflow: ellipsis }
+  #new-alias input { padding: .65rem 0; font-weight: 600; color: var(--color-accent) }
+  #new-alias input::placeholder { font-weight: 400 }
+  #new-alias input[aria-invalid] { color: var(--color-text) }
+  #alias-help, #alias-error:not(:empty) { flex-basis: 100%; padding: 0 .9rem var(--space-2); text-align: left }
+  #alias-help { color: var(--color-text-muted) }
+  #alias-help[data-available] { color: var(--color-success); font-weight: 500 }
+
+  /* Expiry trigger and its open state */
+  #expiry-toggle {
+    anchor-name: --expiry;
+    position: relative; flex: none; min-height: var(--control-height); padding: 0 .8rem;
+    gap: .45rem; border-radius: var(--radius-control); color: var(--color-text-muted); font-size: .9rem; font-weight: 500;
+  }
+  #expiry-toggle::before {
+    content: ""; position: absolute; left: -.5rem; height: 1.5rem; border-left: 1px solid var(--color-border);
+  }
+  #expiry-toggle svg { width: 1.1rem }
+  #expiry-toggle .chevron { width: .9rem; stroke-width: 2.2 }
+  #expiry-toggle:hover, #expiry-toggle:not([value=never]), #composer:has(#expiry-menu:popover-open) #expiry-toggle {
+    color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  }
+  #composer:has(#expiry-menu:popover-open) .chevron { transform: rotate(180deg) }
+
+  /* Result and feedback */
+  #duplicate-url { margin-bottom: .65rem; font-size: .95rem; font-weight: 500; text-wrap: balance }
+  #result {
+    gap: var(--space-3); justify-content: space-between; text-align: left;
+    padding: var(--space-2) var(--space-2) var(--space-2) 1.35rem; border-radius: 1.2rem;
+    background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+    border: 1px solid var(--color-border);
+  }
+  #result a { flex: 1; min-width: 0 }
+  #result a:not([href]) { color: var(--color-text-muted) }
+  #result-qr { border-radius: var(--radius-md); color: var(--color-accent); padding: .7rem }
+  #copy, #renew {
+    flex: none; width: 7.5rem; min-height: var(--control-height); border-radius: var(--radius-md);
+    font-size: .9rem; color: var(--color-accent); background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+  #copy[data-copied] { color: var(--color-success) }
+  #copy[data-copied] g, #copy:not([data-copied]) .check { display: none }
+  #message { display: block; color: var(--color-text-muted); font-size: .9rem }
+  #result:not([hidden]) + #message { margin-top: var(--space-3) }
+  #shorten:has([aria-invalid]) { --accent: var(--color-error); border-color: var(--color-error) }
+  #shorten input[aria-invalid]::selection { color: var(--color-surface); background: var(--color-error) }
+  #message[data-state=error] { text-wrap: balance }
+
+  /* Center by default. Anchor the menu when the browser and viewport allow it. */
+  #expiry-menu {
+    color: var(--color-text); background: var(--color-surface); width: min(20rem, 90vw); max-height: 90dvh;
+    border: 1px solid var(--color-border); padding: var(--space-4); border-radius: var(--radius-xl);
+    box-shadow: 0 16px 45px #071a4233, 0 3px 10px #071a4212;
+  }
+  #expiry-menu::backdrop { background: #08122930; backdrop-filter: blur(2px) }
+  @supports (position-try-fallbacks: flip-block) {
+    @media (min-height: 45rem) {
+      #expiry-menu {
+        position-anchor: --expiry; position-area: top; position-try-fallbacks: flip-block;
+        inset: auto; margin-block: 1.55rem;
+      }
+      #expiry-menu::backdrop { background: transparent; backdrop-filter: none }
+    }
+    @media (min-height: 45rem) and (max-width: 41rem) {
+      #expiry-menu { position-anchor: --expiry-bar; position-area: top span-right; margin-block: .6rem; width: min(90vw, 23rem) }
+    }
+    @media (45rem <= height < 65rem) {
+      #composer:has(#expiry-menu:popover-open) > :is(.plane, h1, p) { opacity: .4; filter: blur(2px) }
+    }
+    @media (min-height: 65rem) and (width > 41rem) {
+      #expiry-menu { position-area: bottom }
+    }
+  }
+  #expiry-menu .heading { margin: calc(-1 * var(--space-1)) -.2rem .65rem .2rem }
+  #expiry-menu .heading button { width: 2rem; height: 2rem; color: var(--color-text-muted); border-radius: .6rem }
+  #expiry-menu .heading button:hover { background: var(--color-surface-tint) }
+
+  /* On narrow screens the URL and the optional alias button share the first row. */
+  @media (max-width: 41rem) {
+    #shorten { --alias-button-width: 4.5rem; anchor-name: --expiry-bar; justify-content: space-between; column-gap: 0 }
+    #shorten label { padding: 0 .6rem }
+    #shorten .address { flex: 1 0 100%; border-bottom: 1px solid var(--color-border) }
+    #shorten:has(#new-alias[hidden]) .address { flex-basis: calc(100% - var(--alias-button-width)) }
+    #add-alias { width: var(--alias-button-width); align-self: stretch; border-radius: 0; border-bottom: 1px solid var(--color-border) }
+    #alias-help, #alias-error:not(:empty) { padding-inline: .6rem }
+    #new-alias:not([hidden]) { order: 0; border-top: 0; border-bottom: 1px solid var(--color-border) }
+    #expiry-toggle::before { display: none }
+    #shorten button[type=submit] { padding-inline: var(--space-4); min-height: 3rem }
+  }
+  @media (max-width: 34rem) {
+    #result { flex-wrap: wrap; padding: .9rem var(--space-2) var(--space-2); text-align: center }
+    #result a { flex-basis: 100% }
+    #alias-prefix span { display: none }
+    #copy, #renew { flex: 1 }
+  }
+  @media (max-width: 25rem) {
+    #expiry-toggle, #shorten button[type=submit] { padding-inline: .65rem; gap: .4rem }
+  }
+  @media (max-width: 23rem) {
+    #shorten { --alias-button-width: 2.75rem }
+    #add-alias span { display: none }
+    #expiry-toggle, #shorten button[type=submit] { padding-inline: var(--space-2); font-size: .875rem; gap: .3rem }
+    #shorten button[type=submit] svg { display: none }
+    #expiry-menu { padding: var(--space-3) }
+  }
+}

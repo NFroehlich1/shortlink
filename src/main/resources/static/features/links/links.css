@@ -1,0 +1,49 @@
+@layer features {
+  body:has(#library:not([hidden])) { align-items: start }
+  #library { margin: clamp(var(--space-8), 7vh, 5rem) 0 6rem; text-align: left }
+  #library h1 { font-size: clamp(2rem, 7vw, 3.5rem) }
+  #new-link { padding-inline: 1.1rem; --button-radius: .85rem }
+  #links { list-style: none; padding: 0; margin: var(--space-8) 0 0 }
+  #links li { display: flex; align-items: center; gap: var(--space-4); padding: 1.15rem 0; border-top: 1px solid var(--color-border) }
+  #links li:last-child { border-bottom: 1px solid var(--color-border) }
+  #links li > div:first-child { flex: 1; min-width: 0 }
+  #links a { color: var(--color-accent); text-decoration: none; overflow-wrap: anywhere }
+  #links a:hover { text-decoration: underline }
+  #links small { display: block; margin-top: .2rem; color: var(--color-text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  #links time { font-size: .79rem; color: var(--color-text-muted) }
+  #links .rename {
+    max-width: 100%; min-height: 2rem; border: 0; background: none; padding: 0; gap: .45rem;
+    text-align: left; font-size: 1.08rem; font-weight: 650; letter-spacing: -.015em; color: var(--color-text);
+  }
+  #links .rename span { min-width: 0; overflow-wrap: anywhere }
+  #links .rename svg { width: 1rem; color: var(--color-text-muted) }
+  #links .rename.untitled { color: var(--color-text-muted); font-size: .875rem; font-weight: 500 }
+  #links .rename:hover, #links .rename:hover svg { color: var(--color-accent) }
+  .actions, .metadata {
+    display: flex; align-items: center; gap: .45rem;
+  }
+  .metadata { margin-top: .35rem; flex-wrap: wrap; column-gap: .8rem; row-gap: 0 }
+  #links .expiry { font-size: .8rem; padding: .2rem 0; gap: .3rem; border: 0; min-height: 2rem; background: none }
+  #links .expiry:hover { text-decoration: underline }
+  #links .expiry svg { width: .95rem }
+  #links .qr, #links .delete { width: 2.75rem; padding: 0 }
+  #links .delete { color: var(--color-text-muted) }
+  #links .delete:hover, #links .expired .expiry { color: var(--color-error) }
+  #links .expired a { color: var(--color-text-muted) }
+  #more { margin: var(--space-3) auto 0; font-size: .9rem }
+  #library-message { display: block; text-align: center; margin: var(--space-6) auto; color: var(--color-text-muted) }
+  #library-message:empty { display: none }
+
+  #edit-title-error:not(:empty) { margin-top: .6rem }
+  #manage-url { display: block; font-size: .95rem; overflow-wrap: anywhere; color: var(--color-accent); margin-top: var(--space-3) }
+  #manage-existing:not([hidden]) { display: block; border-radius: .25rem }
+  #manage p { text-wrap: initial; line-height: 1.55 }
+  #manage-error:not(:empty) { display: block; margin-block: .85rem }
+  #qr-image:not([hidden]) { display: block; margin: var(--space-4) auto; width: min(100%, 15rem); height: auto; border-radius: var(--radius-control); image-rendering: pixelated }
+
+  @media (max-width: 34rem) {
+    #links li { flex-direction: column; align-items: stretch; gap: .55rem }
+    #links .copy { flex: 1 }
+    #links a { font-size: clamp(.8125rem, 4vw, 1rem) }
+  }
+}

@@ -1,0 +1,13 @@
+@layer components {
+  [role=alert]:not(:empty) { display: block; color: var(--color-error); text-align: left }
+  .feedback { min-height: 9rem; padding-top: .85rem }
+  @media (max-width: 34rem) {
+    .feedback { min-height: 10rem }
+  }
+}
+
+@layer states {
+  [data-state=error] { color: var(--color-error) }
+  [data-state=success] { color: var(--color-success) }
+  [data-state=loading], [data-state=empty], [data-state=info] { color: var(--color-text-muted) }
+}

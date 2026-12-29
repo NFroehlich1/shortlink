@@ -1,0 +1,62 @@
+/* Later layers can refine earlier ones without increasing selector specificity. */
+@layer tokens, base, layout, components, features, states;
+
+@layer tokens {
+  :root {
+    --white: #fff;
+    --navy-950: #101627;
+    --navy-900: #111a31;
+    --navy-800: #1c3059;
+    --slate-700: #35405c;
+    --slate-600: #58667e;
+    --slate-300: #aebbd5;
+    --slate-100: #dce3f0;
+    --blue-500: #305cf5;
+    --blue-300: #89aaff;
+    --blue-100: #e0ebff;
+    --blue-50: #f2f5ff;
+    --red-700: #b12c37;
+    --red-600: #bd2440;
+    --red-300: #ffabb0;
+    --green-700: #087350;
+    --green-300: #65dfb3;
+
+    --space-1: .25rem;
+    --space-2: .5rem;
+    --space-3: .75rem;
+    --space-4: 1rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --radius-md: .75rem;
+    --radius-control: .8rem;
+    --radius-lg: 1rem;
+    --radius-xl: 1.25rem;
+    --radius-panel: 1.375rem;
+    --control-height: 2.75rem;
+
+    --color-text: var(--navy-900);
+    --color-text-muted: var(--slate-600);
+    --color-accent: var(--blue-500);
+    --color-surface: var(--white);
+    --color-surface-tint: var(--blue-100);
+    --color-border: var(--slate-100);
+    --color-error: var(--red-700);
+    --color-success: var(--green-700);
+    --color-action: var(--blue-500);
+    --color-danger: var(--red-600);
+    --color-on-action: var(--white);
+  }
+
+  /* A filled action keeps its white label. Text links use the lighter accent. */
+  body.dark {
+    color-scheme: dark;
+    --color-text: var(--blue-50);
+    --color-text-muted: var(--slate-300);
+    --color-accent: var(--blue-300);
+    --color-surface: var(--navy-950);
+    --color-surface-tint: var(--navy-800);
+    --color-border: var(--slate-700);
+    --color-error: var(--red-300);
+    --color-success: var(--green-300);
+  }
+}

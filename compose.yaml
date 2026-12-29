@@ -1,0 +1,25 @@
+services:
+  db:
+    # Docker Hardened PostgreSQL 17 (17-alpine3.23), shared with TestDatabase.
+    image: dhi.io/postgres@sha256:d17ce04df04571b29192bf3d3dc0cf45c9b830ab6a6cd83ffd77a2499f524a5b
+    user: postgres
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      POSTGRES_DB: shortener
+      POSTGRES_USER: shortener
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --encoding=UTF8 --locale-provider=icu --icu-locale=en-US"
+      # Only used when initializing an empty volume. setup-local.sh replaces it immediately.
+      POSTGRES_PASSWORD: ${POSTGRES_BOOTSTRAP_PASSWORD:-}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata_hardened:/var/lib/postgresql/17/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "shortener", "-d", "shortener"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata_hardened:

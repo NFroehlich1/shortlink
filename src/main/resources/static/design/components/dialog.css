@@ -1,0 +1,15 @@
+@layer components {
+  dialog { color: var(--color-text); background: var(--color-surface); width: min(25rem, 90vw); border: 1px solid var(--color-border); border-radius: var(--radius-panel); padding: 1.6rem }
+  dialog::backdrop { background: #08122980; backdrop-filter: blur(4px) }
+  dialog h2 { margin: 0; font-size: 1.45rem; letter-spacing: -.03em }
+  dialog p { margin: var(--space-2) 0 1.25rem; font-size: .96rem }
+  .dialog-actions {
+    display: flex; align-items: center; justify-content: flex-end;
+    gap: var(--space-4); margin-top: var(--space-6);
+  }
+  .dialog-actions .button { min-height: auto }
+  .dialog-actions > * { padding: .7rem .95rem; font-size: .94rem; border-radius: var(--radius-control) }
+  @media (max-width: 23rem) {
+    dialog { padding: var(--space-4) }
+  }
+}

@@ -1,0 +1,26 @@
+@layer features {
+  #sign-out { margin: 0 var(--space-3) 0 auto; padding: .6rem .9rem; border-radius: var(--radius-md); color: var(--color-accent) }
+  #account { margin-left: auto }
+  #account:not([hidden]) ~ #sign-out { margin-left: 0 }
+  #account:not([hidden]) ~ #sign-out[hidden] + #theme { margin-left: var(--space-3) }
+  #admin-nav:not([hidden]) {
+    display: flex; align-items: center; gap: .4rem; font-weight: 600; color: var(--color-accent);
+    text-decoration: none; padding: .6rem .8rem; border-radius: var(--radius-control);
+  }
+  #admin-nav svg { width: 1.1rem; stroke: currentColor; fill: none; stroke-width: 2; stroke-linejoin: round }
+  #admin-nav:hover, #admin-nav[aria-current] { background: var(--color-surface-tint) }
+  #close-signin { float: right; color: var(--color-text-muted); line-height: 1; font-size: 1.6rem; border-radius: 50%; width: 2rem; height: 2rem }
+  #google {
+    display: flex; align-items: center; justify-content: center; gap: .7rem; border-radius: var(--radius-lg);
+    background: white; border: 1px solid #747775; color: #1f1f1f; padding: .85rem;
+    font-size: .95rem; font-weight: 500; text-decoration: none;
+  }
+  #google:hover { background: #f4f7ff }
+  @media (max-width: 34rem) {
+    #account:not([hidden]) ~ #sign-out, #account, #admin-nav:not([hidden]) { padding-inline: .45rem; font-size: .9rem }
+  }
+  @media (max-width: 23rem) {
+    #admin-nav svg { display: none }
+    #admin-nav:not([hidden]) + #sign-out { margin-right: .2rem }
+  }
+}
