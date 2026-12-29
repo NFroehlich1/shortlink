@@ -14,6 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	@Autowired JdbcClient jdbc;
 	@Autowired TestLinks testLinks;
+	@Autowired ShortLinkRepository repository;
 
 	@Test
 	void filtersOwnedLinksAfterRenewal() throws Exception {
@@ -79,7 +80,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 
 	@Test
 	@Transactional
-	void checksBothExpiryBoundaries(@Autowired ShortLinkRepository repository) {
+	void checksBothExpiryBoundaries() {
 		startDaylightSavingInThreeDays();
 		// The view and filter share the exact statement time.
 		jdbc.sql("""
@@ -94,12 +95,14 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 				) AS deadlines(code, remaining)
 				""").update();
 
-		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.ACTIVE, null, 20).links())
-				.extracting(link -> link.code().value()).containsExactly("week", "later");
-		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRING_SOON, null, 20).links())
-				.extracting(link -> link.code().value()).containsExactly("week");
-		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRED, null, 20).links())
-				.extracting(link -> link.code().value()).containsExactly("now");
+		assertThat(matchingCodes(LinkStatusFilter.ACTIVE)).containsExactly("week", "later");
+		assertThat(matchingCodes(LinkStatusFilter.EXPIRING_SOON)).containsExactly("week");
+		assertThat(matchingCodes(LinkStatusFilter.EXPIRED)).containsExactly("now");
+	}
+
+	private List<String> matchingCodes(LinkStatusFilter filter) {
+		return repository.findRecentLinks(ownerId, filter, null, 20).links().stream()
+				.map(link -> link.code().value()).toList();
 	}
 
 	// POSIX transition days start at zero.

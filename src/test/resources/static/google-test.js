@@ -169,7 +169,7 @@ async function testFilterClock() {
     await refresh();
     check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'retain expired row');
     first[0].title = 'Edited';
-    failure = new Response(null, { status: 429, headers: { 'Retry-After': 8 } });
+    failure = new Response(null, { status: 429, headers: { 'Retry-After': new Date(wall + 8_000).toUTCString() } });
     interrupt = async signal => {
       interrupt = null;
       await more.onclick();
@@ -198,6 +198,9 @@ async function testFilterClock() {
     server += 31_000;
     await wake();
     check(timers.size === 1 && find('.copy').disabled, 'sleep');
+    server -= 2_000;
+    await refresh();
+    check(find('.copy').disabled, 'delayed page cannot reactivate an expired link');
     first[0].expiresAt = new Date(server + now + 30_000);
     await refresh();
     check(!find('.copy').disabled, 'renewal');

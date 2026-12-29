@@ -168,13 +168,13 @@ The editor checks availability after a pause in typing. A unique index enforces 
 - `expiring-soon` means more than zero and at most 168 hours left.
 - `expired` includes the exact deadline.
 
-Pass `next` as `before` with the same status. Deploy the API first. Older servers lack the database timestamp `serverTimeMillis` (Unix ms) and support only All links.
+Keep `status` when passing `next` as `before`. Deploy the API first for filters and database time (`serverTimeMillis`, Unix ms).
 
-Focused tabs check up to three pages each minute. Editing pauses checks. For longer lists select the filter again to refresh.
+Focused tabs recheck up to three pages per minute outside edits. Reselect a filter to refresh longer lists.
 
 [Metrics](#local-health-and-metrics) expose `shortlink.list` by filter and HTTP counts by error code. Ten 429s in five minutes trigger the `http_429` log and configured webhook.
 
-PostgreSQL 17.12, 100,000 links, first `expiring-soon` page, median of three warm `EXPLAIN ANALYZE` runs. V11 replaces a parallel scan with an expiry index for permanent links (3.244 to 0.020 ms). All expired took 0.031 ms. All due in an hour used the creation index (0.019 ms). Creating the index may block writes.
+PostgreSQL 17.12, 100,000 links, median of three warm first-page `expiring-soon` plans. Permanent links went from parallel scan (3.244 ms) to V11 expiry index (0.020 ms). All expired took 0.031 ms, all due in an hour 0.019 ms (creation index). V11 may block writes.
 
 ### Expiry, deletion and QR codes
 

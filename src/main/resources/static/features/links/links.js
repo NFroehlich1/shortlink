@@ -5,11 +5,9 @@ import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, shortUrlFor } from './linkApi.js';
 import { createExpiryTimer, destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { isValidCode, validateLink } from './linkValidation.js';
-import { APPEND, REFRESH, createPageRequests } from './pageRequests.js';
+import { APPEND, REFRESH, createPageRequests, livePages } from './pageRequests.js';
 
 const pageSize = 20;
-// Leave management quota for interactive requests.
-const livePages = 3;
 
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
@@ -21,7 +19,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const expiryTimer = createExpiryTimer(refreshExpiries, clock);
   const requests = createPageRequests(() => load(REFRESH), dialog, clock);
   const records = new WeakMap();
-  let serverOffset;
+  let serverOffset = -Infinity;
   let status = 'all';
   let requestedPages = 1;
 
@@ -68,6 +66,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   async function load(kind, before) {
     const request = requests.begin(kind);
     const restoreFocus = more === document.activeElement;
+    const clockOnly = kind === REFRESH && requestedPages > livePages;
     if (kind !== REFRESH) {
       more.disabled = true;
       showFeedback(notice, 'Loading links…', 'loading');
@@ -75,6 +74,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     let outcome;
     try {
       if (request.throttled) throw new Error();
+      if (clockOnly) {
+        await readPage('', request);
+        outcome = 'complete';
+        return;
+      }
       const result = await readPages(request, before);
       if (!result || !request.readable()) return;
       if (kind === APPEND) list.append(...result.links.map(linkRow));
@@ -85,6 +89,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     } catch {
       if (!request.current()) return;
       outcome = 'failed';
+      if (clockOnly) return;
       const message = request.throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
       showFeedback(notice, message, 'error');
       more.textContent = 'Try again';
@@ -93,8 +98,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     } finally {
       if (request.current()) {
         refreshExpiries();
-        if (requestedPages <= livePages) requests.finish(request, outcome);
-        else requests.cancel();
+        requests.finish(request, outcome, requestedPages);
         more.disabled = false;
         if (restoreFocus && document.activeElement === document.body) {
           if (more.hidden) focusFilter();
@@ -154,7 +158,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
     if (!Number.isFinite(timestamp)) throw new Error();
-    serverOffset = timestamp - clock.performance.now();
+    serverOffset = Math.max(serverOffset, timestamp - clock.performance.now());
     return page;
   }
 

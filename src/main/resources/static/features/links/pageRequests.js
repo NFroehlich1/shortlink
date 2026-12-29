@@ -1,4 +1,5 @@
 const intervalMillis = 60_000;
+export const livePages = 3;
 export const APPEND = 'append';
 export const REFRESH = 'refresh';
 
@@ -16,8 +17,10 @@ export function createPageRequests(refresh, dialog, clock) {
   function throttle(request, response) {
     request.throttled = true;
     penalty = Math.min(60, penalty * 2 || 2);
-    const seconds = Number(response.headers.get('Retry-After')) || 0;
-    blockedUntil = clock.performance.now() + Math.max(seconds, penalty) * 1000;
+    const retry = response.headers.get('Retry-After');
+    const start = Date.parse(response.headers.get('Date')) || clock.Date.now();
+    const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - start;
+    blockedUntil = clock.performance.now() + Math.max(penalty * 1000, Number.isFinite(delay) ? delay : 0);
   }
 
   // Sleep can pause the monotonic clock.
@@ -35,7 +38,14 @@ export function createPageRequests(refresh, dialog, clock) {
     dialog.removeEventListener('close', resume);
   }
 
+  function schedule(deadline) {
+    clock.clearTimeout(timer);
+    const delay = Math.max(0, deadline - clock.performance.now());
+    timer = clock.setTimeout(resume, Math.min(delay, 2_147_483_647));
+  }
+
   function resume() {
+    if (clock.performance.now() < blockedUntil) return schedule(blockedUntil);
     if (ready()) return refresh();
     window.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);
@@ -51,15 +61,14 @@ export function createPageRequests(refresh, dialog, clock) {
     return active;
   }
 
-  function finish(request, outcome) {
+  function finish(request, outcome, depth) {
     active = null;
     if (!outcome) return resume();
     if (outcome === 'complete') penalty = 0;
     if (request.kind !== APPEND) due = clock.performance.now() + intervalMillis;
     clockOffset = drift();
     window.addEventListener('focus', checkClock);
-    const next = Math.max(due, blockedUntil);
-    timer = clock.setTimeout(resume, Math.max(0, next - clock.performance.now()));
+    if (depth <= livePages || outcome === 'failed') schedule(Math.max(due, blockedUntil));
   }
 
   function pauseForEdit() {

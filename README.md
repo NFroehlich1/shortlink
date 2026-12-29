@@ -82,9 +82,7 @@ Open **My links** to edit a private title, renew an expired link or download a Q
 <details>
 <summary>View a personal link library</summary>
 
-![My links in light mode with four expiry filters, two active links and an expired link with a Renew action](docs/images/library.png)
-
-[Expiry filters](docs/development.md#filter-links-by-expiry)
+![My links in light mode with three example links, their expiry settings, and actions to copy, download a QR code or delete a link](docs/images/library.png)
 
 </details>
 
