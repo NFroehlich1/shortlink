@@ -5,25 +5,26 @@ import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, shortUrlFor } from './linkApi.js';
 import { createExpiryTimer, destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { isValidCode, validateLink } from './linkValidation.js';
+import { createPageRequests } from './pageRequests.js';
 
 const pageSize = 20;
-const filterRefreshMillis = 60_000;
 // Space out background pages so they do not consume the account's entire management quota.
-const backgroundPageDelayMillis = 3_000;
+const waitForQuota = () => new Promise(resolve => setTimeout(resolve, 3_000));
 
-export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }) {
-  const library = document.querySelector('#library');
+export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
+  const { library = document.querySelector('#library'), read = listLinks, clock = window, pause = waitForQuota } = adapters;
   const filters = library.querySelectorAll('#link-status button');
-  const list = document.querySelector('#links');
-  const more = document.querySelector('#more');
-  const notice = document.querySelector('#library-message');
-  const manage = document.querySelector('#manage');
+  const list = library.querySelector('#links');
+  const more = library.querySelector('#more');
+  const notice = library.querySelector('#library-message');
+  const manage = adapters.dialog ?? document.querySelector('#manage');
   const expiryTimer = createExpiryTimer(refreshExpiries);
-  const requests = createPageRequests();
+  const requests = createPageRequests(refreshPages, manage, clock);
+  let serverEpoch;
   let status = 'all';
   let requestedPages = 1;
 
-  document.querySelector('#new-link').onclick = onNewLink;
+  library.querySelector('#new-link').onclick = onNewLink;
 
   for (const button of filters) {
     button.onclick = () => selectStatus(button.value);
@@ -53,54 +54,26 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     library.hidden = more.hidden = true;
   }
 
-  function createPageRequests() {
-    let active;
-    let timer;
-    let due;
-    function cancel() {
-      active = null;
-      clearTimeout(timer);
-      manage.removeEventListener('close', refreshPages);
-    }
-    function begin(kind) {
-      cancel();
-      const request = { kind, current: () => active === request };
-      active = request;
-      return request;
-    }
-    function finish(request) {
-      active = null;
-      if (status === 'all') return;
-      if (request.kind !== 'append' || request.throttled) due = performance.now() + filterRefreshMillis;
-      timer = setTimeout(refreshPages, Math.max(0, due - performance.now()));
-    }
-    function pauseForEdit() {
-      if (active?.kind !== 'refresh') return;
-      cancel();
-      manage.addEventListener('close', refreshPages, { once: true });
-      return true;
-    }
-    return { begin, finish, cancel, pauseForEdit };
-  }
-
   async function run(kind, load, retry) {
     const request = requests.begin(kind);
     const restoreFocus = more === document.activeElement;
     more.disabled = true;
+    let outcome;
     try {
-      const result = await load(request);
-      if (request.current() && result === 'complete') {
+      outcome = await load(request);
+      if (request.current() && outcome === 'complete') {
         showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
       }
     } catch {
       if (!request.current()) return;
-      showFeedback(notice, request.throttled ? 'Too many requests. Try again later.' : 'Couldn’t load your links.', 'error');
+      const message = kind === 'refresh' ? 'Refresh incomplete. Try again.' : 'Couldn’t load your links.';
+      showFeedback(notice, request.throttled ? 'Too many requests. Try again later.' : message, 'error');
       more.textContent = 'Try again';
       more.hidden = false;
       more.onclick = retry;
     } finally {
       if (request.current()) {
-        requests.finish(request);
+        if (status !== 'all') requests.finish(request, outcome);
         refreshExpiries();
         more.disabled = false;
         if (restoreFocus && document.activeElement === document.body) {
@@ -116,7 +89,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   async function readPage(before, request) {
-    const response = await listLinks({ status, before });
+    const response = await read(before, status, request.controller.signal);
     if (!request.current()) return;
     if (response.status === 401) {
       onSessionLost('Please sign in again to see your links.');
@@ -127,6 +100,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (!request.current()) return;
     if (!Array.isArray(page.links) || page.links.length > pageSize ||
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
+    const timestamp = Date.parse(response.headers.get('Date'));
+    if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
+    serverEpoch = timestamp - clock.performance.now();
     return { rows: page.links.map(linkRow), next: page.next };
   }
 
@@ -144,7 +120,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       requestedPages = 1;
     }
     showFeedback(notice, 'Loading links…', 'loading');
-    run(before ? 'append' : 'initial', async request => {
+    return run(before ? 'append' : 'initial', async request => {
       const page = await readPage(before, request);
       if (!page || !request.current()) return;
       list.append(...page.rows);
@@ -159,13 +135,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     return run('refresh', async request => {
       let cursor = '';
       for (let index = 0; index < requestedPages; index++) {
-        if (index) await new Promise(resolve => setTimeout(resolve, backgroundPageDelayMillis));
-        if (!request.current() || !document.hasFocus() || manage.open) return 'skipped';
+        if (index) await pause();
+        if (!request.current() || !requests.ready()) return 'skipped';
         const page = await readPage(cursor, request);
-        if (!page || !request.current() || !document.hasFocus() || manage.open) return 'skipped';
+        if (!page || !request.current() || !requests.ready()) return 'skipped';
         cursor = page.next;
         const last = !cursor || index + 1 === requestedPages;
         replacePage(index * pageSize, page, last);
+        refreshExpiries();
         if (last) {
           requestedPages = index + 1;
           return 'complete';
@@ -259,16 +236,15 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function refreshExpiries() {
-    // Only the server decides which links belong in a filtered list, even when it is empty.
-    if (status !== 'all') return;
+    // Deadlines disable actions locally. Only the server changes filter membership.
     let next = Infinity;
-    const now = Date.now();
+    const now = serverEpoch + clock.performance.now();
     for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
       const deadline = Date.parse(row.dataset.expires);
       if (deadline > now) next = Math.min(next, deadline);
       else markExpired(row);
     }
-    expiryTimer.schedule(next);
+    expiryTimer.schedule(Date.now() + (next - now));
   }
 
   function markExpired(row) {
