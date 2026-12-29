@@ -95,21 +95,33 @@ async function testStatusFilters() {
   check(rows.length === 2 && !$('#links li:not(.expired)') && more.hidden, 'retry expired');
 }
 
-async function testServerClock() {
-  const { ServerClock } = await import('/features/links/linkDeadlines.js');
-  const server = new ServerClock();
-  server.observe(7_000, 0, 6_000);
-  check(server.estimate(6_000) === 10_000, 'first clock estimate');
-  server.observe(7_100, 6_000, 6_200);
-  // The samples allow offsets [1000, 7000] and [900, 1100]. Their overlap has midpoint 1050.
-  check(server.estimate(6_200) === 7_250, 'narrow the estimate after asymmetric latency');
-  server.observe(12_000, 6_200, 12_200);
-  check(server.estimate(12_200) === 13_250, 'retain tighter bounds during slow requests');
-  server.observe(90_100, 12_200, 12_400);
-  server.observe(40_000, 12_000, 12_600);
-  check(server.estimate(12_600) === 90_400, 'discard a late response from an earlier request');
-  server.observe(40_000, 12_600, 12_800);
-  check(server.estimate(12_800) === 40_100, 'accept a backward correction on a new request');
+function createTestClock() {
+  let now = 0;
+  let wall = 0;
+  const timers = new Map();
+  const clock = {
+    performance: { now: () => now },
+    sleep(ms) { wall += ms; },
+    Date: { now: () => now + wall },
+    setTimeout(run, delay) {
+      timers.set(run, now + delay);
+      return run;
+    },
+    clearTimeout(run) { timers.delete(run); }
+  };
+  const wait = run => timers.get(run) - now;
+  function advance(ms) {
+    const end = now + ms;
+    while (timers.size) {
+      const [run, due] = [...timers].sort((a, b) => a[1] - b[1])[0];
+      if (due > end) break;
+      timers.delete(run);
+      now = due;
+      run();
+    }
+    now = end;
+  }
+  return { clock, timers, wait, advance };
 }
 
 async function testFilterClock() {
@@ -138,32 +150,9 @@ function createClockFixture(createLinkLibrary) {
   const list = find('#links');
   const rows = list.children;
   const notice = find('#library-message');
-  let now = 0;
-  let wall = 0;
-  const timers = new Map();
-  const clock = {
-    performance: { now: () => now },
-    Date: { now: () => now + wall },
-    setTimeout(run, delay) {
-      timers.set(run, now + delay);
-      return run;
-    },
-    clearTimeout(run) { timers.delete(run); }
-  };
-  const wait = run => timers.get(run) - now;
-  function advance(ms) {
-    const end = now + ms;
-    while (timers.size) {
-      const [run, due] = [...timers].sort((a, b) => a[1] - b[1])[0];
-      if (due > end) break;
-      timers.delete(run);
-      now = due;
-      run();
-    }
-    now = end;
-  }
+  const { clock, timers, wait, advance } = createTestClock();
   let server = Date.UTC(2020, 0, 1);
-  const deadline = ms => new Date(server + now + ms);
+  const deadline = ms => new Date(server + clock.performance.now() + ms);
   const link = (code, lifetime = 120_000) => ({
     code, targetUrl: 'https://example.org/', createdAt: new Date(server), expiresAt: deadline(lifetime)
   });
@@ -178,7 +167,7 @@ function createClockFixture(createLinkLibrary) {
   async function read(before, status, signal) {
     reads++;
     if (interrupt) return interrupt(signal);
-    const serverTimeMillis = server + now + outboundMillis;
+    const serverTimeMillis = server + clock.performance.now() + outboundMillis;
     advance(outboundMillis + inboundMillis);
     signal.throwIfAborted();
     if (failure && before) return failure;
@@ -307,10 +296,12 @@ function createClockFixture(createLinkLibrary) {
     await watcher();
     check(!reads, 'no deep polling');
     server += 120_000;
-    wall += 120_000;
+    clock.sleep(120_000);
     interrupt = () => unavailable;
     await watcher();
     check(notice.dataset.state === 'error' && wait(refresh) === 60_000, 'failed clock sync');
+    await refresh();
+    check(rows[60].matches('.expired'), 'repeated sync failures preserve time asleep');
     interrupt = null;
     reads = 0;
     await refresh();
@@ -333,7 +324,7 @@ function createClockFixture(createLinkLibrary) {
     data = batch(21, 30_000);
     await select('all');
     async function wake() {
-      wall += 31_000;
+      clock.sleep(31_000);
       window.dispatchEvent(new Event('focus'));
       await until(() => timers.has(refresh), library);
     }
@@ -394,7 +385,8 @@ function createClockFixture(createLinkLibrary) {
     data = batch(20);
     interrupt = () => { throw new Error('private application state'); };
     await select('all');
-    check(more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.', 'unexpected error');
+    const stopped = () => more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.';
+    check(stopped(), 'unexpected error');
     interrupt = null;
     data[0].title = {};
     await select('active');
@@ -402,7 +394,7 @@ function createClockFixture(createLinkLibrary) {
     data = [link('valid')];
     list.replaceChildren = () => { throw new Error('private error'); };
     await more.onclick();
-    check(more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.', 'render failure');
+    check(stopped(), 'render failure');
   }
 
   function close() {
@@ -856,7 +848,7 @@ async function testSignOut() {
 try {
   await testLinkLibrary();
   await testStatusFilters();
-  await testServerClock();
+  await import('./linkStateTest.js');
   await testFilterClock();
   await testDashboard();
   await testLateDashboardResponse();

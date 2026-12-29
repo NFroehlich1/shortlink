@@ -132,8 +132,10 @@ export function createPageRequests(refresh, dialog, clock) {
     } else {
       retryDue = undefined;
     }
-    clockOffset = drift();
-    window.addEventListener('focus', checkClock);
+    if (outcome === 'complete') {
+      clockOffset = drift();
+      window.addEventListener('focus', checkClock);
+    }
     if (paused && outcome === 'complete') watchClock();
     else schedule(Math.max(retryDue ?? refreshDue, blockedUntil));
   }

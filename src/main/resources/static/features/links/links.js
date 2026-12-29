@@ -12,6 +12,17 @@ const pageSize = 20;
 
 class PageReadError extends Error {}
 
+function validateListItem(item) {
+  try {
+    validateLink(item);
+  } catch {
+    throw new PageReadError();
+  }
+  const { targetUrl, title, createdAt } = item;
+  if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
+  if (!Number.isFinite(Date.parse(createdAt))) throw new PageReadError();
+}
+
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
   const find = selector => library.querySelector(selector);
@@ -82,7 +93,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       outcome = 'complete';
     } catch (error) {
       if (!request.current()) return;
-      if (!(error instanceof PageReadError)) return reportDisplayFailure();
+      if (!(error instanceof PageReadError)) return reportDisplayFailure(error);
       outcome = 'failed';
       if (clockOnly) showClockStatus('Expiry times may be stale. Retrying…');
       else reportReadFailure(kind, before, request.throttled);
@@ -116,7 +127,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     offerRetry(kind, before, message);
   }
 
-  function reportDisplayFailure() {
+  function reportDisplayFailure(error) {
+    console.error('Link display failed', error instanceof TypeError ? 'TypeError' : 'Unexpected error');
     requests.cancel();
     more.disabled = false;
     more.hidden = true;
@@ -138,7 +150,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   function display(result, kind) {
     const { links, next } = result;
     if (kind === APPEND) list.append(...links.map(linkRow));
-    else render(links);
+    else render(list, links, records, linkRow, focusFilter);
     pages.commit(kind, result);
     if (pages.appendError) return offerRetry(APPEND, next, pages.appendError);
     if (!next && more.matches(':focus')) focusFilter();
@@ -163,6 +175,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       throw error;
     }
     const received = clock.performance.now();
+    const wall = clock.Date.now();
     if (!request.current()) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
     if (response.status === 429) requests.throttle(request, response);
@@ -173,36 +186,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
     if (!Number.isFinite(timestamp)) throw new PageReadError();
-    deadlines.server.observe(timestamp, start, received);
+    deadlines.server.observe(timestamp, start, received, wall);
     return page;
-  }
-
-  function validateListItem(item) {
-    try {
-      validateLink(item);
-    } catch {
-      throw new PageReadError();
-    }
-    const { targetUrl, title, createdAt } = item;
-    if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
-    if (!Number.isFinite(Date.parse(createdAt))) throw new PageReadError();
-  }
-
-  function render(links) {
-    const previous = new Map(Array.from(list.children, row => [row.dataset.code, row]));
-    const rows = links.map(link => {
-      const row = previous.get(link.code);
-      return row && records.get(row) === JSON.stringify(link) ? row : linkRow(link);
-    });
-    if (rows.length === list.children.length && rows.every((row, i) => row === list.children[i])) return;
-    const focused = list.querySelector('li:focus-within');
-    const action = focused?.querySelector(':focus')?.classList[0];
-    list.replaceChildren(...rows);
-    if (focused) {
-      const row = rows.find(row => row.dataset.code === focused.dataset.code);
-      if (row) row.querySelector(action ? '.' + action : 'a').focus();
-      else focusFilter();
-    }
   }
 
   function linkRow(item) {
@@ -286,4 +271,21 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   return { show, hide };
+}
+
+function render(list, links, records, linkRow, focusFilter) {
+  const previous = new Map(Array.from(list.children, row => [row.dataset.code, row]));
+  const rows = links.map(link => {
+    const row = previous.get(link.code);
+    return row && records.get(row) === JSON.stringify(link) ? row : linkRow(link);
+  });
+  if (rows.length === list.children.length && rows.every((row, i) => row === list.children[i])) return;
+  const focused = list.querySelector('li:focus-within');
+  const action = focused?.querySelector(':focus')?.classList[0];
+  list.replaceChildren(...rows);
+  if (focused) {
+    const row = rows.find(row => row.dataset.code === focused.dataset.code);
+    if (row) row.querySelector(action ? '.' + action : 'a').focus();
+    else focusFilter();
+  }
 }

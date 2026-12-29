@@ -9,12 +9,14 @@ export class ServerClock {
   #upper = Infinity;
   #confirmed = -Infinity;
   #lastRequest = -Infinity;
+  #wallOffset = 0;
 
-  observe(timestamp, sent, received) {
+  observe(timestamp, sent, received, wall = received) {
     if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
     // A later request can legitimately report an earlier database clock.
     if (sent < this.#lastRequest) return;
     this.#lastRequest = sent;
+    this.#wallOffset = wall - received;
     this.#confirmed = timestamp;
     const lower = timestamp - received;
     const upper = timestamp - sent;
@@ -28,8 +30,11 @@ export class ServerClock {
     }
   }
 
-  estimate(now) {
-    return Math.max(this.#confirmed, now + (this.#lower + this.#upper) / 2);
+  estimate(now, wall = now) {
+    // Some devices stop the monotonic clock during sleep. Only a fresh sample clears this gap.
+    const gap = wall - now - this.#wallOffset;
+    const elapsed = gap > 1_000 ? now + gap : now;
+    return Math.max(this.#confirmed, elapsed + (this.#lower + this.#upper) / 2);
   }
 }
 
@@ -45,7 +50,7 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
 
   function refresh() {
     const activeOnly = status === 'active' || status === 'expiring-soon';
-    const now = server.estimate(clock.performance.now());
+    const now = server.estimate(clock.performance.now(), clock.Date.now());
     let next = Infinity;
     let visibilityChanged = false;
     for (const row of list.querySelectorAll('[data-expires]')) {
