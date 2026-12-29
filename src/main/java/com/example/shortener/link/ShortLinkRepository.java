@@ -188,7 +188,8 @@ class ShortLinkRepository {
 			case ALL -> "deleted_at IS NULL";
 			case ACTIVE -> ACTIVE_LINK;
 			// Seven full days, even across a daylight saving change.
-			case EXPIRING_SOON -> ACTIVE_LINK + " AND expires_at <= statement_timestamp() + INTERVAL '168 hours'";
+			case EXPIRING_SOON -> "deleted_at IS NULL AND expires_at > statement_timestamp() "
+					+ "AND expires_at <= statement_timestamp() + INTERVAL '168 hours'";
 			case EXPIRED -> EXPIRED_LINK;
 		};
 	}

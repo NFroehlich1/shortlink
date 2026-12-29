@@ -64,8 +64,11 @@ async function testStatusFilters() {
   check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth,
     'filter controls fit the narrow screen');
   check($('#links').children.length === 20 && !$('#links .expired'), 'filter resets the previous cursor');
+  $('#more').focus();
   $('#more').click();
   await until(() => $('#links').children.length > 20);
+  await until(() => !$('#more').disabled);
+  check(document.activeElement === active, 'last page returns focus to the filter');
   check($('#links').children.length === 22 && !$('#links .expired') && $('#more').hidden, 'load more active links');
 
   const notice = $('#library-message');
@@ -98,18 +101,27 @@ async function testStatusFilters() {
 async function testFilterClock() {
   page.dataset.stage = 'server-timed status filters';
   const realTimer = window.setTimeout;
+  const clearTimer = window.clearTimeout;
   const notice = $('#library-message');
   const link = { code: 'timed', targetUrl: 'https://example.org/timed',
     createdAt: '2026-01-01T00:00:00Z', expiresAt: new Date(Date.now() - 60_000).toISOString() };
   let links = [];
-  const clock = { scheduled: 0 };
+  const clock = { handle: 0, tick() {
+    const callback = this.pending;
+    this.pending = null;
+    return callback();
+  } };
   try {
     window.setTimeout = (callback, delay, ...args) => {
       if (delay >= 59_000 && delay <= 60_000) {
-        clock.tick = callback;
-        clock.scheduled++;
+        clock.pending = callback;
+        return --clock.handle;
       }
-      else return realTimer(callback, delay === 3_000 ? 0 : delay, ...args);
+      return realTimer(callback, delay === 3_000 ? 0 : delay, ...args);
+    };
+    window.clearTimeout = id => {
+      if (id === clock.handle) clock.pending = null;
+      else clearTimer(id);
     };
     window.fetch = async (path, options) => {
       if (options.method === 'PUT') return Response.json({ ...link, expiresAt: null });
@@ -146,6 +158,7 @@ async function testFilterClock() {
   } finally {
     window.fetch = realFetch;
     window.setTimeout = realTimer;
+    window.clearTimeout = clearTimer;
   }
 }
 
@@ -158,6 +171,10 @@ async function testFilterRefreshRetry(link, clock) {
     clock.tick();
     await until(() => $('#library-message').dataset.state === 'error');
     check($('#links a').pathname === '/r/timed', 'keep previous rows on refresh failure');
+    $('#links .expiry').click();
+    await clock.tick();
+    check($('#library-message').dataset.state === 'error' && !$('#more').hidden, 'skipped check preserves retry');
+    $('#manage').close();
     window.fetch = async path => path.includes('before=code19')
       ? Response.json({ links: [last] }) : Response.json({ links: first, next: 'code19' });
     $('#more').click();
@@ -180,16 +197,17 @@ async function testFilterRefreshRetry(link, clock) {
       time += 61_000;
       return fail ? new Response(null, { status: 503 }) : Response.json({ links: [boundary] });
     };
-    const scheduled = clock.scheduled;
+    const handle = clock.handle;
     clock.tick();
     await until(() => $('#library-message').dataset.state === 'error');
-    check(clock.scheduled === scheduled + 1 && $('#links').children.length === 20, 'pause after slow failure');
+    check(clock.handle === handle - 1 && $('#links').children.length === 20, 'pause after slow failure');
     fail = false;
     $('#more').click();
     await until(() => !$('#library-message').textContent);
-    check(clock.scheduled === scheduled + 2 && $('#links li:last-child a').pathname === '/r/code19',
+    check(clock.handle === handle - 2 && $('#links li:last-child a').pathname === '/r/code19',
       'retry reaches the shifted second page then idles');
     await testFailedPagination(first);
+    check(!clock.pending, 'switching to All cancels the filter timer');
   } finally {
     delete performance.now;
     window.fetch = previousFetch;

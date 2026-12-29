@@ -129,20 +129,7 @@ The importer writes `app.google.client-secret` and `app.google.client-id` under 
 
 Spring Security uses the OpenID Connect authorization code flow with PKCE, state and nonce. The scopes are `openid` and `email`. A single-use, five-minute login cookie is limited to the callback path. A nonempty subject and verified email are required. [Google’s subject claim](https://developers.google.com/identity/openid-connect/openid-connect) identifies the account. A new subject receives a new UUID and the default role `USER`. A returning subject keeps its UUID, links and role even when its email changes. The database refreshes the email and last login. The app never saves the provider tokens in the session. It issues a session cookie only after storing the verified account.
 
-The owner session lasts 15 minutes. **My links** shows the 20 newest matches first. Changing the filter starts at the first page. **Load more** keeps the filter and continues from the last code in descending order of creation time and code.
-
-| My links | `GET /api/links` parameter | Links included |
-| --- | --- | --- |
-| All links | Omit `status` or use `status=all` | All of your links except deleted ones |
-| Active | `status=active` | Links without an expiry or with a future expiry |
-| Expiring soon | `status=expiring-soon` | Active links expiring in the next 168 hours, including the upper bound |
-| Expired | `status=expired` | Links at or past their expiry time |
-
-For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
-
-Visible filters refresh one minute after each check, even when empty. Editing pauses checks. Loading more preserves the deadline. Pages update three seconds apart. **Try again** retries the requested depth after a failed refresh.
-
-**Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
+The owner session lasts 15 minutes. **My links** lists the latest 20 links first. **Load more** continues from the last code using creation time and code as a stable ordering. **Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
 
 Opening the home page with an active owner session takes you to **My links**. **New link** opens the editor. If you sign in with an unsent URL, the editor keeps your draft until you choose **Shorten link**. Tabs recheck the server on return and on sign-in or sign-out notifications. These notifications carry no credentials or link data.
 
@@ -171,6 +158,37 @@ After Google sign-in, open **My links** and select **Add title** or the pencil b
 Titles are optional and unique per owner. Use one line of up to 80 Unicode code points. Shortlink normalizes to NFC, trims spaces and collapses runs of spaces. PostgreSQL compares titles with `lower()`, so `Spring Demo` and `spring  demo` conflict. An expired link keeps its title until you rename it, clear it or delete the link. Multiple untitled links are allowed.
 
 The editor checks availability after a pause in typing. A unique index enforces the same rule on save, even across tabs. A signed-in owner can include `"title":"Spring Demo"` in `POST /api/links`.
+
+### Filter links by expiry
+
+| My links | `GET /api/links` parameter | Links included |
+| --- | --- | --- |
+| All links | Omit `status` or use `status=all` | All of your links except deleted ones |
+| Active | `status=active` | Links without an expiry or with a future expiry |
+| Expiring soon | `status=expiring-soon` | Active links expiring in the next 168 hours, including the upper bound |
+| Expired | `status=expired` | Links at or past their expiry time |
+
+For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
+
+Only the focused tab refreshes filters. Checks pause for one minute after success or failure. Editing pauses checks. Changing filters resets the cursor. Loading more keeps the filter and refresh deadline. Pages update three seconds apart. **Try again** retries the requested depth after a failed refresh.
+
+#### Measuring status filters
+
+See [Local health and metrics](#local-health-and-metrics) for setup. The `shortlink.list` timer measures lookups by the four valid filters. HTTP metrics record invalid filters by error code, omitting submitted values and cursors. Ten rate-limited responses across routes in five minutes trigger the `http_429` log and configured webhook.
+
+```sh
+curl -fsS "$metrics/shortlink.list?tag=filter:expiring-soon"
+curl -fsS "$metrics/http.server.requests?tag=uri:/api/links&tag=error_code:INVALID_LINK_STATUS"
+```
+
+On PostgreSQL 17.12, seed one owner with 100,000 visible links. Run `ANALYZE short_links` and warm the first `expiring-soon` page. These are medians of three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` runs with an empty cursor and limit 21.
+
+| Deadlines | Initial filter | V11 and explicit bounds |
+| --- | --- | --- |
+| All permanent | Parallel sequential scan, 3.244 ms | Owner and expiry index, 0.011 ms |
+| All expire in one hour | Owner and creation index, 0.050 ms | Same index, 0.010 ms |
+
+When all 100,000 links had expired, the explicit lower bound used one index scan (0.012 ms) instead of two bitmap scans with V11 alone (0.023 ms). These warm reads exclude network time and write costs. V11 indexes only visible links with a deadline. Allow for a write lock during index creation on an existing table.
 
 ### Expiry, deletion and QR codes
 
@@ -330,24 +348,6 @@ curl -fsS "$metrics/http.server.requests?tag=uri:/r/%7Bcode%7D&tag=status:302"
 ```
 
 The redirect label is always the template `/r/{code}`. HTTP metrics omit individual short codes, target URLs, credentials and query strings. Data stays in memory and resets on restart. No external metrics service is required.
-
-### Checking status filters
-
-The `shortlink.list` timer measures lookups by the four valid filters. HTTP metrics record invalid filters by error code, omitting submitted values and cursors. Ten rate-limited responses across routes in five minutes trigger the `http_429` log and configured webhook.
-
-```sh
-curl -fsS "$metrics/shortlink.list?tag=filter:expiring-soon"
-curl -fsS "$metrics/http.server.requests?tag=uri:/api/links&tag=error_code:INVALID_LINK_STATUS"
-```
-
-On PostgreSQL 17.12, seed one owner with 100,000 visible links. Run `ANALYZE short_links` and warm the first `expiring-soon` page. These are medians of three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` runs with an empty cursor and limit 21.
-
-| Deadlines | Before V11 | With V11 |
-| --- | --- | --- |
-| All permanent | Parallel sequential scan, 3.244 ms | Owner and expiry index, 0.018 ms |
-| All expire in one hour | Owner and creation index, 0.050 ms | Same index, 0.032 ms |
-
-These warm reads exclude network time and write costs. V11 indexes only visible links with a deadline. Allow for a write lock during index creation on an existing table.
 
 ## API errors
 
