@@ -11,7 +11,6 @@
     #link-status { display: grid; grid-template-columns: repeat(2, 1fr) }
   }
   #link-status button { flex: 1; font-size: .9rem; padding-inline: var(--space-2); --button-label: var(--color-text-muted) }
-  #link-status button[aria-pressed=false]:hover { --button-background: var(--color-surface-tint) }
   #link-status [aria-pressed=true] { --button-label: var(--color-on-action); --button-background: var(--color-action) }
   #expiry-window { display: block; margin-top: var(--space-3); color: var(--color-text-muted) }
   #links { list-style: none; padding: 0; margin: var(--space-4) 0 0 }

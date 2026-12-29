@@ -5,10 +5,8 @@ import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, shortUrlFor } from './linkApi.js';
 import { createLinkDeadlines } from './linkDeadlines.js';
 import { destinationLabel, displayShortUrl } from './linkDisplay.js';
-import { isValidCode, validateLink } from './linkValidation.js';
+import { validateLink } from './linkValidation.js';
 import { APPEND, REFRESH, LinkPages, createPageRequests } from './pageRequests.js';
-
-const pageSize = 20;
 
 class PageReadError extends Error {}
 
@@ -83,7 +81,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     }
     let outcome;
     try {
-      if (request.throttled) throw new PageReadError();
+      if (request.throttled) {
+        outcome = 'blocked';
+        return reportReadFailure(kind, before, true);
+      }
       if (clockOnly) await syncClock(request);
       else {
         const result = await pages.read(request, before, readPage);
@@ -95,7 +96,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!request.current()) return;
       if (!(error instanceof PageReadError)) return reportDisplayFailure(error);
       outcome = 'failed';
-      if (clockOnly) showClockStatus('Expiry times may be stale. Retrying…');
+      if (clockOnly) showRefreshStatus('Expiry times may be stale. Retrying…');
       else reportReadFailure(kind, before, request.throttled);
     } finally {
       if (request.current()) finishLoad(request, outcome, restoreFocus);
@@ -104,7 +105,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   async function syncClock(request) {
     await readPage('', request);
-    if (request.current()) showClockStatus();
+    if (request.current()) showRefreshStatus();
   }
 
   function finishLoad(request, outcome, restoreFocus) {
@@ -120,8 +121,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   function reportReadFailure(kind, before, throttled) {
     const message = throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
     if (kind === REFRESH && !more.hidden) {
-      // Keep Load more or an outstanding append retry available during automatic recovery.
-      return showFeedback(notice, pages.appendError || message, 'error');
+      return showRefreshStatus('Refresh failed. Results may be stale.');
     }
     pages.failed(kind, message);
     offerRetry(kind, before, message);
@@ -135,7 +135,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
   }
 
-  function showClockStatus(warning) {
+  function showRefreshStatus(warning) {
     const message = [pages.appendError, warning].filter(Boolean).join(' ');
     showFeedback(notice, message || listMessage(), message ? 'error' : 'info');
   }
@@ -181,8 +181,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (response.status === 429) requests.throttle(request, response);
     const page = await readJson(response, 200).catch(() => { throw new PageReadError(); });
     if (!request.current()) return;
-    if (!Array.isArray(page?.links) || page.links.length > pageSize ||
-        (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new PageReadError();
+    if (!Array.isArray(page?.links)) throw new PageReadError();
+    if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
     page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
     if (!Number.isFinite(timestamp)) throw new PageReadError();
@@ -267,7 +267,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function updateVisibility() {
-    if (notice.dataset.state !== 'error') showFeedback(notice, listMessage(), 'empty');
+    if (!['error', 'loading'].includes(notice.dataset.state)) showFeedback(notice, listMessage(), 'empty');
   }
 
   return { show, hide };

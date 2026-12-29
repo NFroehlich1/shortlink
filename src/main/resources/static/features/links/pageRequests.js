@@ -43,6 +43,11 @@ export class LinkPages {
   }
 }
 
+// A retry takes precedence over polling. Server cooldown applies to both.
+function nextCheck(refresh, retry, blocked) {
+  return Math.max(retry ?? refresh ?? 0, blocked);
+}
+
 // The list owns one timer. Starting a request cancels the previous timer and wake listeners.
 // Each page replaces the timeout. Completion schedules a refresh or just a drift check.
 // A hidden tab or open editor waits for a visibility, focus or close event before reading.
@@ -65,7 +70,7 @@ export function createPageRequests(refresh, dialog, clock) {
     const retry = response.headers.get('Retry-After');
     const start = Date.parse(response.headers.get('Date')) || clock.Date.now();
     const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - start;
-    const retryMillis = Number.isFinite(delay) ? Math.min(delay, maxRetryMillis) : 0;
+    const retryMillis = Math.min(delay || 0, maxRetryMillis);
     blockedUntil = now() + Math.max(penalty * 1000, retryMillis);
   }
 
@@ -83,14 +88,15 @@ export function createPageRequests(refresh, dialog, clock) {
     dialog.removeEventListener('close', resume);
   }
 
-  function schedule(deadline) {
+  function schedule() {
+    const deadline = nextCheck(refreshDue, retryDue, blockedUntil);
     clock.clearTimeout(timer);
     const delay = Math.max(0, deadline - now());
     timer = clock.setTimeout(resume, delay);
   }
 
   function resume() {
-    if (now() < blockedUntil) return schedule(blockedUntil);
+    if (now() < blockedUntil) return schedule();
     if (ready()) return refresh();
     window.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);
@@ -116,13 +122,12 @@ export function createPageRequests(refresh, dialog, clock) {
     timer = clock.setTimeout(watchClock, intervalMillis);
   }
 
-  // Appends in live lists keep the original deadline. Deep lists only resync time after sleep.
-  // Failed reads retry on the next cycle, respecting server backoff even on focus.
+  // Successful appends keep the live deadline. Deep lists only resync time after sleep.
   function finish(request, outcome, paused) {
     clock.clearTimeout(timer);
     active = null;
     if (!outcome || (outcome === 'complete' && slept(request.started))) return resume();
-    if (outcome === 'complete') penalty = 0;
+    if (outcome === 'blocked') return schedule();
     if (request.kind !== APPEND) {
       refreshDue = now() + intervalMillis;
       retryDue = undefined;
@@ -133,11 +138,12 @@ export function createPageRequests(refresh, dialog, clock) {
       retryDue = undefined;
     }
     if (outcome === 'complete') {
+      penalty = 0;
       clockOffset = drift();
       window.addEventListener('focus', checkClock);
     }
     if (paused && outcome === 'complete') watchClock();
-    else schedule(Math.max(retryDue ?? refreshDue, blockedUntil));
+    else schedule();
   }
 
   function pauseForEdit() {

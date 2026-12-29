@@ -126,18 +126,15 @@ function createTestClock() {
 
 async function testFilterClock() {
   const { createLinkLibrary } = await import('/features/links/links.js');
-  for (const scenario of [
-    'checkAsymmetricDelay', 'checkFilteredDeadlines', 'checkDeletionAndRetry',
-    'checkFocusDuringEdits', 'checkRetryAfter', 'checkSlowPagesAndSleep',
-    'checkClockCorrectionAndRenewal', 'checkPagingAfterFailure', 'checkExtremeRetryDelay',
-    'checkInvalidDataAndRendering'
-  ]) {
-    page.dataset.stage = scenario;
-    const fixture = createClockFixture(createLinkLibrary);
+  let fixture = createClockFixture(createLinkLibrary);
+  for (const name of Object.keys(fixture.tests)) {
+    page.dataset.stage = name;
+    fixture ??= createClockFixture(createLinkLibrary);
     try {
-      await fixture[scenario]();
+      await fixture.tests[name]();
     } finally {
       fixture.close();
+      fixture = null;
     }
   }
 }
@@ -216,7 +213,8 @@ function createClockFixture(createLinkLibrary) {
       check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
       find('.copy').focus();
       advance(7_000);
-      check(!find('li:not([hidden])') && document.activeElement.value === status, status + ' expiry and focus');
+      find('.rename').focus();
+      check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
     }
   }
 
@@ -372,11 +370,14 @@ function createClockFixture(createLinkLibrary) {
 
   async function checkExtremeRetryDelay() {
     data = batch(20);
-    interrupt = () => new Response(null, { status: 429, headers: { 'Retry-After': '999999999' } });
+    interrupt = () => new Response(null, { status: 429, headers: { 'Retry-After': '9'.repeat(400) } });
     await select('all');
     interrupt = null;
     check(wait(refresh) === 300_000, 'bounded cooldown');
-    advance(300_000);
+    advance(299_000);
+    await more.onclick();
+    check(wait(refresh) === 1_000, 'blocked click keeps deadline');
+    advance(1_000);
     await until(() => timers.has(refresh), library);
     check(rows.length === 20, 'recovered after bounded cooldown');
   }
@@ -403,9 +404,10 @@ function createClockFixture(createLinkLibrary) {
     library.remove();
   }
 
-  return { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
+  const tests = { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
-    checkExtremeRetryDelay, checkInvalidDataAndRendering, close };
+    checkExtremeRetryDelay, checkInvalidDataAndRendering };
+  return { tests, close };
 }
 
 async function testDashboard() {
