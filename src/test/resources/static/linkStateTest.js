@@ -158,6 +158,14 @@ function testRequests() {
   check(reads === 2, 'remaining cooldown after sleep');
   advance(1);
   check(reads === 3, 'sleep counts toward cooldown');
+  const suspended = requests.begin(REFRESH);
+  requests.throttle(suspended, new Response(null, { headers: { 'Retry-After': '300' } }));
+  requests.finish(suspended, FAILED);
+  clock.sleep(301_000);
+  handlers.get('visibilitychange')();
+  handlers.get('focus')();
+  advance(0);
+  check(reads === 4, 'one refresh after sleeping through the whole cooldown');
   requests.cancel();
   check(!handlers.size, 'listeners released');
 }

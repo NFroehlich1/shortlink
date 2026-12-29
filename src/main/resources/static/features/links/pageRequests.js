@@ -32,7 +32,10 @@ export class LinkPages {
 
   async read(request, before, fetchPage) {
     const links = [];
+    const samples = [];
     const seen = new Set();
+    // Paused lists still read one page to resync time after sleep.
+    const targetDepth = this.paused ? 1 : this.#shown;
     let depth = before ? this.#shown + 1 : 1;
     while (request.readable()) {
       const page = await fetchPage(before, request);
@@ -43,7 +46,8 @@ export class LinkPages {
         seen.add(link.code);
         links.push(link);
       }
-      if (!page.next || depth >= this.#shown) return { links, next: page.next, depth };
+      samples.push(page.sample);
+      if (!page.next || depth >= targetDepth) return { links, next: page.next, depth, samples };
       before = page.next;
       depth++;
     }

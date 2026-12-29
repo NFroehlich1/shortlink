@@ -336,6 +336,33 @@ function createClockFixture(createLinkLibrary, createTestClock) {
 
   }
 
+  async function checkAppendAfterStaleRefresh() {
+    data = batch(21);
+    await select('all');
+    interrupt = () => unavailable;
+    await refresh();
+    interrupt = null;
+    const append = more.onclick();
+    check(notice.textContent.includes('stale'), 'keep stale warning during append');
+    await append;
+    check(rows.length === 21 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
+    await refresh();
+    check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
+  }
+
+  async function checkDuplicatePage() {
+    data = batch(21);
+    await select('all');
+    const first = rows[0];
+    interrupt = () => Response.json({ links: [data[0]], serverTimeMillis: server + 300_000 });
+    await more.onclick();
+    check(rows.length === 20 && rows[0] === first && more.textContent === 'Try again', 'duplicate keeps cursor');
+    check(!find('.copy').disabled, 'rejected page cannot advance displayed deadlines');
+    interrupt = null;
+    await more.onclick();
+    check(rows.length === 21 && more.hidden, 'retry reads original cursor');
+  }
+
   async function checkPagingAfterFailure() {
     data = batch(21);
     await select('all');
@@ -395,7 +422,7 @@ function createClockFixture(createLinkLibrary, createTestClock) {
 
   const tests = { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
-    checkInvalidDataAndRendering };
+    checkDuplicatePage, checkAppendAfterStaleRefresh, checkInvalidDataAndRendering };
   return { tests, close };
 }
 

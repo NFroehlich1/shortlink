@@ -16,12 +16,13 @@ export function createPageFeedback(notice, more, load, listMessage) {
 
   function loading() {
     more.disabled = true;
-    showFeedback(notice, 'Loading links…', 'loading');
+    show('Loading links…', 'loading');
   }
 
   function show(message = listMessage(), state = 'empty') {
     const warning = [refreshWarning, appendError, clockWarning].filter(Boolean).join(' ');
-    if (warning) showFeedback(notice, warning, 'error');
+    if (warning && state === 'loading') showFeedback(notice, warning + ' ' + message, state);
+    else if (warning) showFeedback(notice, warning, 'error');
     else showFeedback(notice, message, state);
   }
 

@@ -83,15 +83,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         outcome = BLOCKED;
         return feedback.failed(kind, before, true);
       }
-      if (clockOnly) {
-        await readPage('', request);
-        if (!request.current()) return;
-        feedback.clockChanged();
-      } else {
-        const result = await pages.read(request, before, readPage);
-        if (!result || !request.readable()) return;
-        display(result, kind);
+      const result = await pages.read(request, before, readPage);
+      if (!result || !request.readable()) return;
+      // A rejected page must not change expiry times on the current list.
+      for (const { timestamp, start, received, wall } of result.samples) {
+        deadlines.server.observe(timestamp, start, received, wall);
       }
+      if (clockOnly) feedback.clockChanged();
+      else display(result, kind);
       outcome = COMPLETE;
     } catch (error) {
       if (!request.current()) return;
@@ -111,8 +110,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       return reportDisplayFailure(error);
     } finally {
       more.disabled = false;
+      if (request.current()) requests.finish(request, outcome, pages.paused);
     }
-    requests.finish(request, outcome, pages.paused);
     if (restoreFocus && document.activeElement === document.body) {
       if (more.hidden) focusFilter();
       else more.focus();
@@ -156,8 +155,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
     if (!Number.isFinite(timestamp)) throw new PageReadError();
-    deadlines.server.observe(timestamp, start, received, wall);
-    return page;
+    return { links: page.links, next: page.next, sample: { timestamp, start, received, wall } };
   }
 
   function linkRow(item) {
