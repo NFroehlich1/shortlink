@@ -13,15 +13,15 @@ export const FAILED = 'failed';
 const livePageLimit = 3;
 
 export class LinkPages {
-  #shown = 0;
+  #displayedPageCount = 0;
   #codes = new Set();
 
   get paused() {
-    return this.#shown > livePageLimit;
+    return this.#displayedPageCount > livePageLimit;
   }
 
   commit(kind, { depth, links }) {
-    this.#shown = depth;
+    this.#displayedPageCount = depth;
     if (kind !== APPEND) this.#codes.clear();
     for (const link of links) this.#codes.add(link.code);
   }
@@ -35,8 +35,8 @@ export class LinkPages {
     const samples = [];
     const seen = new Set();
     // Paused lists still read one page to resync time after sleep.
-    const targetDepth = this.paused ? 1 : this.#shown;
-    let depth = before ? this.#shown + 1 : 1;
+    const targetDepth = this.paused ? 1 : this.#displayedPageCount;
+    let depth = before ? this.#displayedPageCount + 1 : 1;
     while (request.readable()) {
       const page = await fetchPage(before, request);
       if (!page || !request.readable()) return;
@@ -60,6 +60,64 @@ async function readServerTime() {
   return response.ok ? Date.parse(response.headers.get('Date')) : NaN;
 }
 
+// Only monotonic elapsed time or a fresh server sample may shorten a rate limit.
+export function createCooldown(now, drift, readTime) {
+  let until = 0;
+  let serverDeadline;
+  let offset;
+  let confirmation;
+  let nextAttempt = 0;
+  let penaltySeconds = 0;
+  const remaining = () => until - now();
+
+  function throttle(request, response) {
+    request.throttled = true;
+    penaltySeconds = Math.min(60, penaltySeconds * 2 || 2);
+    const retry = response.headers.get('Retry-After');
+    const serverDate = Date.parse(response.headers.get('Date'));
+    let delay = Number(retry) * 1000;
+    if (retry && !/^\d+$/.test(retry)) {
+      const deadline = Date.parse(retry);
+      // An absolute Retry-After is unsafe to compare with an untrusted client clock.
+      delay = Number.isFinite(serverDate) ? deadline - serverDate : maxRetryMillis;
+    }
+    const duration = Math.min(maxRetryMillis, Math.max(penaltySeconds * 1000, delay || 0));
+    until = now() + duration;
+    serverDeadline = serverDate + duration;
+    offset = drift();
+    nextAttempt = 0;
+  }
+
+  async function confirm(onConfirmed) {
+    if (remaining() <= 0 || confirmation || now() < nextAttempt) return false;
+    if (!Number.isFinite(serverDeadline) || Math.abs(drift() - offset) <= 1_000) return false;
+    nextAttempt = now() + requestTimeoutMillis;
+    const reading = readTime();
+    confirmation = reading;
+    const timestamp = await reading.catch(() => NaN);
+    if (confirmation !== reading) return false;
+    confirmation = null;
+    if (!Number.isFinite(timestamp)) return false;
+    offset = drift();
+    nextAttempt = 0;
+    until = Math.min(until, now() + (serverDeadline - timestamp));
+    onConfirmed();
+    return true;
+  }
+
+  function cancelConfirmation() {
+    confirmation = null;
+  }
+
+  function reset() {
+    penaltySeconds = 0;
+    until = 0;
+    cancelConfirmation();
+  }
+
+  return { remaining, throttle, confirm, cancelConfirmation, reset };
+}
+
 // One timer per list. Page timeouts replace polling until the request finishes.
 export function createPageRequests(refresh, dialog, clock, view = window, serverTime = readServerTime) {
   const { document } = view;
@@ -68,13 +126,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   let refreshRemaining = () => 0;
   let recovering = false;
   let clockOffset;
-  let cooldownUntil = 0;
-  let serverDeadline;
-  let cooldownOffset;
-  let confirmation;
-  let penalty = 0;
   const now = () => clock.performance.now();
-  const cooldownRemaining = () => cooldownUntil - now();
   const drift = () => clock.Date.now() - now();
   const slept = start => Math.abs(drift() - start) > 1_000;
   const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
@@ -86,34 +138,10 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     return () => delay - Math.max(now() - started, clock.Date.now() - wall);
   }
 
-  function throttle(request, response) {
-    request.throttled = true;
-    penalty = Math.min(60, penalty * 2 || 2);
-    const retry = response.headers.get('Retry-After');
-    const serverDate = Date.parse(response.headers.get('Date'));
-    const start = Number.isFinite(serverDate) ? serverDate : clock.Date.now();
-    const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - start;
-    const retryMillis = Math.min(delay || 0, maxRetryMillis);
-    const duration = Math.max(penalty * 1000, retryMillis);
-    cooldownUntil = now() + duration;
-    serverDeadline = serverDate + duration;
-    cooldownOffset = drift();
-  }
+  const cooldown = createCooldown(now, drift, serverTime);
 
-  // Device time alone cannot distinguish a suspended clock from a manual adjustment.
-  async function checkCooldown() {
-    if (!ready() || !slept(cooldownOffset) || !Number.isFinite(serverDeadline)) return;
-    if (confirmation || cooldownRemaining() <= 0) return;
-    cooldownOffset = drift();
-    const reading = serverTime();
-    confirmation = reading;
-    const timestamp = await reading.catch(() => NaN);
-    if (confirmation !== reading) return;
-    confirmation = null;
-    if (Number.isFinite(timestamp)) {
-      cooldownUntil = Math.min(cooldownUntil, now() + serverDeadline - timestamp);
-      schedule();
-    }
+  function checkCooldown() {
+    if (ready()) return cooldown.confirm(schedule);
   }
 
   function checkClock() {
@@ -121,7 +149,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   }
 
   function cancel() {
-    confirmation = null;
+    cooldown.cancelConfirmation();
     active?.controller.abort();
     active = null;
     clock.clearTimeout(timer);
@@ -135,18 +163,18 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   }
 
   function schedule() {
-    const cooldown = cooldownRemaining();
-    if (cooldown > 0) {
+    const remaining = cooldown.remaining();
+    if (remaining > 0) {
       view.addEventListener('focus', checkCooldown);
       document.addEventListener('visibilitychange', checkCooldown);
     }
     clock.clearTimeout(timer);
-    const delay = Math.max(0, refreshRemaining(), cooldown);
+    const delay = Math.max(0, refreshRemaining(), remaining);
     timer = clock.setTimeout(resume, delay);
   }
 
   function resume() {
-    if (cooldownRemaining() > 0) return schedule();
+    if (cooldown.remaining() > 0) return schedule();
     if (ready()) return refresh();
     view.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);
@@ -162,8 +190,8 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
       return controller.signal;
     }
     const current = () => controller === active?.controller;
-    const readable = () => current() && (kind !== REFRESH || ready());
-    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled: cooldownRemaining() > 0 };
+    const readable = () => current() && !controller.signal.aborted && (kind !== REFRESH || ready());
+    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled: cooldown.remaining() > 0 };
     return active;
   }
 
@@ -183,7 +211,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
       recovering = request.kind === APPEND;
     }
     if (outcome === COMPLETE) {
-      penalty = 0;
+      cooldown.reset();
       clockOffset = drift();
       view.addEventListener('focus', checkClock);
       document.addEventListener('visibilitychange', checkClock);
@@ -202,5 +230,5 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     return true;
   }
 
-  return { begin, finish, cancel, pauseForEdit, throttle };
+  return { begin, finish, cancel, pauseForEdit, throttle: cooldown.throttle };
 }

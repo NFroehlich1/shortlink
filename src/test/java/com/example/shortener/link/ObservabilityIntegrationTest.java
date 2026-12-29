@@ -66,6 +66,9 @@ class ObservabilityIntegrationTest extends GoogleLoginTestSupport {
 		await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
 			checkCount("GET", "/api/links", "400", "INVALID_LINK_STATUS", 1);
 			var lookup = meters.get("shortlink.list").tag("filter", "expiring-soon").timer();
+			assertThat(meters.find("shortlink.list").timers())
+					.extracting(timer -> timer.getId().getTag("filter"))
+					.isNotEmpty().allMatch(tag -> List.of("all", "active", "expired", "expiring-soon").contains(tag));
 			assertThat(lookup.count()).isOne();
 			assertThat(lookup.totalTime(lookup.baseTimeUnit())).isPositive();
 		});

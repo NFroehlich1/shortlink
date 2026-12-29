@@ -53,8 +53,8 @@ async function testLinkLibrary() {
 }
 
 async function testOriginRetry() {
-  const response = await realFetch('/', { method: 'HEAD', credentials: 'omit', cache: 'no-store' });
-  check(response.ok && Number.isFinite(Date.parse(response.headers.get('Date'))), 'server clock available after sleep');
+  const home = await realFetch('/', { method: 'HEAD', credentials: 'omit', cache: 'no-store' });
+  check(home.ok && Number.isFinite(Date.parse(home.headers.get('Date'))), 'server clock available after sleep');
   // A separate module instance starts with an empty origin cache.
   const api = await import('/features/links/linkApi.js?cold');
   const calls = [];
@@ -70,7 +70,11 @@ async function testOriginRetry() {
     check(failure instanceof api.PageReadError, 'retry missing config');
     const limited = await api.listLinks().catch(error => error);
     check(limited.response?.status === 429 && limited.response.headers.get('Retry-After') === '90', 'origin cooldown');
-    const response = await api.listLinks();
+    let sentAfterConfig = false;
+    const response = await api.listLinks(null, 'all', undefined, () => {
+      sentAfterConfig = calls.length === 3 && calls.at(-1) === '/api/config';
+    });
+    check(sentAfterConfig, 'list timing starts after configuration');
     check(response.ok && calls.join() === '/api/config,/api/config,/api/config,/api/links', 'retry config before listing');
   } finally {
     window.fetch = realFetch;
@@ -124,15 +128,19 @@ async function testStatusFilters() {
 
 async function testFilterClock(createTestClock) {
   const { createLinkLibrary } = await import('/features/links/links.js');
-  let fixture = createClockFixture(createLinkLibrary, createTestClock);
-  for (const name of Object.keys(fixture.tests)) {
-    page.dataset.stage = name;
-    fixture ??= createClockFixture(createLinkLibrary, createTestClock);
+  const scenarios = [
+    checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
+    checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkAppendAfterStaleRefresh,
+    checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
+    checkPagingAfterFailure, checkInvalidDataAndRendering
+  ];
+  for (const scenario of scenarios) {
+    page.dataset.stage = scenario.name;
+    const fixture = createClockFixture(createLinkLibrary, createTestClock);
     try {
-      await fixture.tests[name]();
+      await scenario(fixture);
     } finally {
       fixture.close();
-      fixture = null;
     }
   }
 }
@@ -146,381 +154,50 @@ function createClockFixture(createLinkLibrary, createTestClock) {
   const rows = list.children;
   const notice = find('#library-message');
   const { clock, timers, callbacks, wait, advance } = createTestClock();
-  let server = Date.UTC(2020, 0, 1);
-  const deadline = ms => new Date(server + clock.performance.now() + ms);
+  const api = {
+    epoch: Date.UTC(2020, 0, 1), data: [], reads: 0,
+    outboundMillis: 1_500, inboundMillis: 1_500, interrupt: null, failure: null
+  };
+  const ui = { library, find, more, list, rows, notice };
+  const deadline = ms => new Date(api.epoch + clock.performance.now() + ms);
   const link = (code, lifetime = 120_000) => ({
-    code, targetUrl: 'https://example.org/', createdAt: new Date(server), expiresAt: deadline(lifetime)
+    code, targetUrl: 'https://example.org/', createdAt: new Date(api.epoch), expiresAt: deadline(lifetime)
   });
   const batch = (count, lifetime) => Array.from({ length: count }, (_, i) => link('code' + i, lifetime));
-  let data = [];
-  let interrupt;
   const unavailable = new Response(null, { status: 503 });
-  let failure;
-  let reads = 0;
-  let outboundMillis = 1_500;
-  let inboundMillis = 1_500;
   async function read(before, status, signal) {
-    reads++;
-    if (interrupt) return interrupt(signal);
-    const serverTimeMillis = server + clock.performance.now() + outboundMillis;
-    advance(outboundMillis + inboundMillis);
+    api.reads++;
+    if (api.interrupt) return api.interrupt(signal);
+    const serverTimeMillis = api.epoch + clock.performance.now() + api.outboundMillis;
+    advance(api.outboundMillis + api.inboundMillis);
     signal.throwIfAborted();
-    if (failure && before) return failure;
-    const start = data.findIndex(item => item.code === before) + 1;
-    const links = data.slice(start, start + 20);
-    const next = start + 20 < data.length ? links.at(-1).code : null;
+    if (api.failure && before) return api.failure;
+    const start = api.data.findIndex(item => item.code === before) + 1;
+    const links = api.data.slice(start, start + 20);
+    const next = start + 20 < api.data.length ? links.at(-1).code : null;
     return Response.json({ links, next, serverTimeMillis });
   }
   const dialog = document.createElement('dialog');
-  let pendingEdit;
+  ui.dialog = dialog;
   const actions = {
     open(action, item, callbacks) {
-      pendingEdit = callbacks;
+      ui.pendingEdit = callbacks;
       if (action === 'delete') callbacks.onRemoved('Deleted');
       else dialog.open = true;
     }
   };
   const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
-  let refresh;
   async function select(status) {
     find('[value=' + status + ']').click();
     await until(() => !more.disabled, library);
-    refresh = callbacks().find(run => [60_000, 300_000].includes(wait(run)));
+    ui.refresh = callbacks().find(run => [60_000, 300_000].includes(wait(run)));
   }
 
   async function showTwoPages(count) {
-    data = batch(count);
-    data[0].expiresAt = deadline(-1);
+    api.data = batch(count);
+    api.data[0].expiresAt = deadline(-1);
     await select('all');
     await more.onclick();
-  }
-
-  async function checkAsymmetricDelay() {
-    outboundMillis = 6_000;
-    inboundMillis = 0;
-    data = [link('delayed', 8_000)];
-    await select('all');
-    check(find('.copy').disabled, 'first estimate is ahead after a slow outbound request');
-    outboundMillis = inboundMillis = 100;
-    await refresh();
-    check(!find('.copy').disabled && find('a[href]'), 'accurate sample restores a still-active link');
-    advance(1_800);
-    check(find('.copy').disabled, 'corrected deadline still expires');
-  }
-
-  async function checkFilteredDeadlines() {
-    for (const status of ['active', 'expiring-soon']) {
-      data = status === 'active' ? [link('short', 2_000)] : [];
-      await select(status);
-      check(!find('li:not([hidden])') && !find('a[href]'), status + ' is empty on arrival');
-      data = batch(20, 10_000);
-      await refresh();
-      check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
-      find('.copy').focus();
-      const queryRows = list.querySelectorAll.bind(list);
-      let scans = 0;
-      list.querySelectorAll = selector => {
-        scans++;
-        return queryRows(selector);
-      };
-      advance(7_000);
-      delete list.querySelectorAll;
-      check(scans === 0, 'deadline timer does not rescan the list');
-      find('.rename').focus();
-      check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
-    }
-  }
-
-  async function checkDeletionAndRetry() {
-    data = batch(21, 67_000);
-    await select('all');
-    advance(59_000);
-    find('.delete').click();
-    await more.onclick();
-    check(wait(refresh) === 0 && rows.length === 20, 'overdue after deletion');
-    data = batch(21);
-    data[0] = link('new0', 12_000);
-    failure = unavailable;
-    find('.copy').focus();
-    await refresh();
-    check(wait(refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
-    check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
-    failure = null;
-    const retry = more.onclick();
-    check(more.disabled, 'single retry');
-    await retry;
-    check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
-  }
-
-  async function checkFocusDuringEdits() {
-    await showTwoPages(21);
-    dialog.open = true;
-    data.push(...batch(81).slice(21));
-    await refresh();
-    check(rows.length === 21, 'pause editing');
-    dialog.open = false;
-    dialog.dispatchEvent(new Event('close'));
-    await until(() => rows.length === 40, library);
-    const row = rows[0];
-    find('.rename').focus();
-    await refresh();
-    check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'row focus');
-  }
-
-  async function checkRetryAfter() {
-    await showTwoPages(81);
-    find('.rename').className = 'button rename';
-    find('.rename').focus();
-    data[0].title = 'Edited';
-    advance(52_000);
-    const utc = ms => new Date(server + ms).toUTCString();
-    const headers = { Date: utc(0), 'Retry-After': utc(8_000) };
-    failure = new Response(null, { status: 429, headers });
-    interrupt = async signal => {
-      interrupt = null;
-      await more.onclick();
-      check(signal.aborted, 'append supersedes refresh');
-    };
-    await refresh();
-    reads = 0;
-    await more.onclick();
-    check(!reads && rows.length === 40 && wait(refresh) >= 8_000, 'honor Retry-After');
-    failure = null;
-    advance(wait(refresh));
-    await until(() => callbacks().includes(refresh), library);
-    check(reads === 2 && find('.rename:focus'), 'displayed depth');
-  }
-
-  async function checkSlowPagesAndSleep() {
-    await showTwoPages(81);
-    await more.onclick();
-    failure = unavailable;
-    await more.onclick();
-    failure = null;
-    reads = 0;
-    data[59].title = 'Last edited';
-    await refresh();
-    check(rows[59].textContent.includes('Last edited'), 'three slow pages');
-    check(rows.length === 60 && reads === 3 && more.textContent === 'Try again', 'failed fourth page');
-    data[60] = link('last');
-    await more.onclick();
-    check(rows.length === 80 && notice.textContent.includes('paused'), 'bounded refresh');
-    const watcher = callbacks().find(callback => wait(callback) === 60_000);
-    reads = 0;
-    await watcher();
-    check(!reads, 'no deep polling');
-    server += 120_000;
-    clock.sleep(120_000);
-    interrupt = () => unavailable;
-    await watcher();
-    check(notice.dataset.state === 'error' && wait(refresh) === 60_000, 'failed clock sync');
-    await refresh();
-    check(!rows[60].matches('.expired') && notice.textContent.includes('stale'),
-      'failed sync cannot distinguish sleep from a local clock change');
-    interrupt = null;
-    reads = 0;
-    await refresh();
-    check(reads === 1 && rows.length === 80 && rows[60].matches('.expired'), 'sleep without focus event');
-    check(notice.textContent.includes('paused'), 'clear stale clock warning on recovery');
-
-    advance(70_000);
-    failure = unavailable;
-    await more.onclick();
-    const message = notice.textContent;
-    check(notice.dataset.state === 'error' && wait(refresh) === 60_000, 'backoff after failed fifth page');
-    await refresh();
-    check(notice.textContent === message && more.textContent === 'Try again', 'clock check preserves append error');
-    failure = null;
-    await more.onclick();
-    check(rows.length === 81 && notice.textContent.includes('paused'), 'retry fifth page');
-  }
-
-  async function checkClockCorrectionAndRenewal() {
-    data = batch(21, 30_000);
-    await select('all');
-    async function wake() {
-      clock.sleep(31_000);
-      window.dispatchEvent(new Event('focus'));
-      await until(() => callbacks().includes(refresh), library);
-    }
-    interrupt = () => unavailable;
-    await wake();
-    check(!find('.copy').disabled && notice.textContent.includes('stale'), 'unconfirmed clock jump');
-    interrupt = null;
-    await refresh();
-    check(timers.size === 2 && !find('.copy').disabled, 'clock jump');
-    server += 31_000;
-    await wake();
-    check(timers.size === 1 && find('.copy').disabled, 'sleep');
-    server -= 2_000;
-    await refresh();
-    check(find('.copy').disabled, 'late response');
-    data[0].expiresAt = deadline(7_000);
-    await refresh();
-    check(!find('.copy').disabled, 'renewal');
-    failure = unavailable;
-    await more.onclick();
-    check(!more.hidden && find('.copy').disabled, 'expiry during failed append');
-
-  }
-
-  async function checkAppendAfterStaleRefresh() {
-    data = batch(21);
-    await select('all');
-    interrupt = () => unavailable;
-    await refresh();
-    interrupt = null;
-    const append = more.onclick();
-    check(notice.textContent.includes('stale'), 'keep stale warning during append');
-    await append;
-    check(rows.length === 21 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
-    await refresh();
-    check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
-  }
-
-  async function checkTitleEditAtExpiry() {
-    data = [link('brief', 5_000)];
-    await select('active');
-    find('.rename').click();
-    advance(2_000);
-    pendingEdit.onUpdated(JSON.parse(JSON.stringify({ ...data[0], title: 'Saved' })));
-    dialog.open = false;
-    await Promise.resolve();
-    check(rows[0].hidden && document.activeElement.value === 'active', 'focus leaves hidden edited row');
-  }
-
-  async function checkRefreshDuringEdit() {
-    data = batch(1);
-    await select('all');
-    interrupt = () => unavailable;
-    await refresh();
-    const delayed = Promise.withResolvers();
-    interrupt = () => delayed.promise;
-    const retry = more.onclick();
-    check(more.disabled && notice.dataset.state === 'loading', 'retry pending');
-    find('.rename').click();
-    check(!more.disabled && notice.dataset.state === 'error', 'edit cancels pending retry immediately');
-    delayed.resolve(unavailable);
-    await retry;
-    check(!more.disabled && notice.textContent.includes('stale'), 'late response ignored');
-    interrupt = null;
-    dialog.open = false;
-    dialog.dispatchEvent(new Event('close'));
-    await until(() => more.hidden, library);
-    check(!notice.textContent.includes('stale'), 'refresh resumes after edit');
-  }
-
-  async function checkPausedWarning() {
-    await showTwoPages(81);
-    await more.onclick();
-    interrupt = () => unavailable;
-    await refresh();
-    interrupt = null;
-    await more.onclick();
-    check(rows.length === 80 && notice.textContent.includes('stale') &&
-      notice.textContent.includes('Reselect'), 'stale paused list explains recovery');
-    await select('all');
-    check(rows.length === 20 && !notice.textContent, 'reselection restores live updates');
-  }
-
-  async function checkTimestamps() {
-    for (const invalid of [[2026], 2026, '2026', '2026-02-30T00:00:00Z']) {
-      for (const field of ['createdAt', 'expiresAt']) {
-        data = [{ ...link('bad'), [field]: invalid }];
-        await select('all');
-        check(!rows.length && more.textContent === 'Try again', 'invalid ' + field);
-      }
-    }
-    interrupt = () => Response.json({ links: [link('badClock')], serverTimeMillis: 1e30 });
-    await more.onclick();
-    check(!rows.length && more.textContent === 'Try again', 'invalid server time');
-    interrupt = null;
-    data = [{ ...link('good'), createdAt: '2026-01-01T00:00:00.123456Z' }];
-    await more.onclick();
-    check(rows.length === 1 && more.hidden, 'accept database precision on retry');
-    check(find('time').dateTime === '2026-01-01T00:00:00.123Z', 'display uses milliseconds');
-  }
-
-  async function checkDuplicatePage() {
-    data = batch(21);
-    await select('all');
-    const first = rows[0];
-    interrupt = () => Response.json({ links: [data[0]], serverTimeMillis: server + 300_000 });
-    await more.onclick();
-    check(rows.length === 20 && rows[0] === first && more.textContent === 'Try again', 'duplicate keeps cursor');
-    check(!find('.copy').disabled, 'rejected page cannot advance displayed deadlines');
-    interrupt = null;
-    await more.onclick();
-    check(rows.length === 21 && more.hidden, 'retry reads original cursor');
-  }
-
-  async function checkPagingAfterFailure() {
-    data = batch(21);
-    await select('all');
-    interrupt = () => unavailable;
-    await refresh();
-    interrupt = null;
-    check(notice.dataset.state === 'error' && more.textContent === 'Load more', 'keep cursor after refresh failure');
-    advance(59_000);
-    failure = unavailable;
-    await more.onclick();
-    check(wait(refresh) === 60_000, 'overdue append waits a full interval on failure');
-    for (const remaining of [47_000, 34_000]) {
-      advance(10_000);
-      await more.onclick();
-      check(wait(refresh) === remaining, 'retry does not postpone refresh');
-    }
-    data[0].title = 'From refresh';
-    advance(wait(refresh));
-    await until(() => callbacks().includes(refresh), library);
-    check(rows[0].textContent.includes('From refresh'), 'refresh survives repeated failed appends');
-    failure = null;
-    await more.onclick();
-    check(rows.length === 21, 'original cursor still works');
-  }
-
-  async function checkInvalidDataAndRendering() {
-    const original = console.error;
-    const diagnostics = [];
-    console.error = (...args) => diagnostics.push(args.join(' '));
-    try {
-      await exerciseDisplayFailures();
-    } finally {
-      console.error = original;
-    }
-    const expected = ['read', 'deadlines', 'deadlines', 'render'].map(stage => 'Link display failed ' + stage + ' Unexpected error');
-    check(diagnostics.join() === expected.join(), 'log failure stages without private error messages');
-  }
-
-  async function exerciseDisplayFailures() {
-    data = batch(20);
-    interrupt = () => { throw new Error('private application state'); };
-    await select('all');
-    const stopped = () => !rows.length && more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.';
-    check(stopped(), 'unexpected error');
-    interrupt = () => Response.json({ links: batch(21), serverTimeMillis: server });
-    await select('all');
-    check(!rows.length && !more.hidden, 'oversized page');
-    interrupt = null;
-    data[0].title = {};
-    await select('active');
-    check(!rows.length && !more.hidden && notice.dataset.state === 'error', 'invalid response can be retried');
-    data = [link('valid')];
-    list.querySelectorAll = () => { throw new Error('deadline failure'); };
-    await more.onclick();
-    delete list.querySelectorAll;
-    check(stopped() && !more.disabled, 'restore controls and release timers on deadline error');
-
-    await select('active');
-    rows[0].querySelector = () => { throw new Error('timer failure'); };
-    advance(120_000);
-    check(stopped(), 'timer failure removes controls and stops polling');
-    data = [link('restored')];
-    await select('active');
-    data[0].title = 'Force replacement';
-    list.replaceChildren = () => { throw new Error('private error'); };
-    await refresh();
-    check(stopped(), 'render failure');
   }
 
   function close() {
@@ -529,11 +206,376 @@ function createClockFixture(createLinkLibrary, createTestClock) {
     library.remove();
   }
 
-  const tests = { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
-    checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
-    checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
-    checkAppendAfterStaleRefresh, checkInvalidDataAndRendering };
-  return { tests, close };
+  return {
+    api, ui, time: { clock, timers, callbacks, wait, advance },
+    select, showTwoPages, deadline, link, batch, unavailable, close
+  };
+}
+
+async function checkAsymmetricDelay({ api, time, ui, select, link }) {
+  const { find } = ui;
+  const { advance } = time;
+  api.outboundMillis = 6_000;
+  api.inboundMillis = 0;
+  api.data = [link('delayed', 8_000)];
+  await select('all');
+  check(find('.copy').disabled, 'first estimate is ahead after a slow outbound request');
+  api.outboundMillis = api.inboundMillis = 100;
+  await ui.refresh();
+  check(!find('.copy').disabled && find('a[href]'), 'accurate sample restores a still-active link');
+  advance(1_800);
+  check(find('.copy').disabled, 'corrected deadline still expires');
+}
+
+async function checkFilteredDeadlines({ api, time, ui, select, link, batch }) {
+  const { find, list, rows } = ui;
+  const { advance } = time;
+  for (const status of ['active', 'expiring-soon']) {
+    api.data = status === 'active' ? [link('short', 2_000)] : [];
+    await select(status);
+    check(!find('li:not([hidden])') && !find('a[href]'), status + ' is empty on arrival');
+    api.data = batch(20, 10_000);
+    await ui.refresh();
+    check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
+    find('.copy').focus();
+    const queryRows = list.querySelectorAll.bind(list);
+    let scans = 0;
+    list.querySelectorAll = selector => {
+      scans++;
+      return queryRows(selector);
+    };
+    advance(7_000);
+    delete list.querySelectorAll;
+    check(scans === 0, 'deadline timer does not rescan the list');
+    find('.rename').focus();
+    check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
+  }
+}
+
+async function checkDeletionAndRetry({ api, time, ui, select, link, batch, unavailable }) {
+  const { find, rows, more, notice } = ui;
+  const { wait, advance } = time;
+  api.data = batch(21, 67_000);
+  await select('all');
+  advance(59_000);
+  find('.delete').click();
+  await more.onclick();
+  check(wait(ui.refresh) === 0 && rows.length === 20, 'overdue after deletion');
+  api.data = batch(21);
+  api.data[0] = link('new0', 12_000);
+  api.failure = unavailable;
+  find('.copy').focus();
+  await ui.refresh();
+  check(wait(ui.refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
+  check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
+  api.failure = null;
+  const retry = more.onclick();
+  check(more.disabled, 'single retry');
+  await retry;
+  check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
+}
+
+async function checkFocusDuringEdits({ api, ui, showTwoPages, batch }) {
+  const { find, rows, dialog, library } = ui;
+  await showTwoPages(21);
+  dialog.open = true;
+  api.data.push(...batch(81).slice(21));
+  await ui.refresh();
+  check(rows.length === 21, 'pause editing');
+  dialog.open = false;
+  dialog.dispatchEvent(new Event('close'));
+  await until(() => rows.length === 40, library);
+  const row = rows[0];
+  find('.rename').focus();
+  await ui.refresh();
+  check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'row focus');
+}
+
+async function checkRetryAfter({ api, time, ui, showTwoPages }) {
+  const { find, rows, more, library } = ui;
+  const { callbacks, wait, advance } = time;
+  await showTwoPages(81);
+  find('.rename').className = 'button rename';
+  find('.rename').focus();
+  api.data[0].title = 'Edited';
+  advance(52_000);
+  const utc = ms => new Date(api.epoch + ms).toUTCString();
+  const headers = { Date: utc(0), 'Retry-After': utc(8_000) };
+  api.failure = new Response(null, { status: 429, headers });
+  api.interrupt = async signal => {
+    api.interrupt = null;
+    await more.onclick();
+    check(signal.aborted, 'append supersedes refresh');
+  };
+  await ui.refresh();
+  api.reads = 0;
+  await more.onclick();
+  check(!api.reads && rows.length === 40 && wait(ui.refresh) >= 8_000, 'honor Retry-After');
+  api.failure = null;
+  advance(wait(ui.refresh));
+  await until(() => callbacks().includes(ui.refresh), library);
+  check(api.reads === 2 && find('.rename:focus'), 'displayed depth');
+}
+
+async function checkSlowPagesAndSleep({ api, time, ui, showTwoPages, link, unavailable }) {
+  const { find, rows, more, notice } = ui;
+  const { clock, callbacks, wait, advance } = time;
+  await showTwoPages(81);
+  await more.onclick();
+  api.failure = unavailable;
+  await more.onclick();
+  api.failure = null;
+  api.reads = 0;
+  api.data[59].title = 'Last edited';
+  await ui.refresh();
+  check(rows[59].textContent.includes('Last edited'), 'three slow pages');
+  check(rows.length === 60 && api.reads === 3 && more.textContent === 'Try again', 'failed fourth page');
+  api.data[60] = link('last');
+  await more.onclick();
+  check(rows.length === 80 && notice.textContent.includes('paused'), 'bounded refresh');
+  const watcher = callbacks().find(callback => wait(callback) === 60_000);
+  api.reads = 0;
+  await watcher();
+  check(!api.reads, 'no deep polling');
+  api.epoch += 120_000;
+  clock.sleep(120_000);
+  api.interrupt = () => unavailable;
+  await watcher();
+  check(notice.dataset.state === 'error' && wait(ui.refresh) === 60_000, 'failed clock sync');
+  await ui.refresh();
+  check(!rows[60].matches('.expired') && notice.textContent.includes('stale'),
+    'failed sync cannot distinguish sleep from a local clock change');
+  api.interrupt = null;
+  api.reads = 0;
+  await ui.refresh();
+  check(api.reads === 1 && rows.length === 80 && rows[60].matches('.expired'), 'sleep without focus event');
+  check(notice.textContent.includes('paused'), 'clear stale clock warning on recovery');
+
+  advance(70_000);
+  api.failure = unavailable;
+  await more.onclick();
+  const message = notice.textContent;
+  check(notice.dataset.state === 'error' && wait(ui.refresh) === 60_000, 'backoff after failed fifth page');
+  await ui.refresh();
+  check(notice.textContent === message && more.textContent === 'Try again', 'clock check preserves append error');
+  api.failure = null;
+  await more.onclick();
+  check(rows.length === 81 && notice.textContent.includes('paused'), 'retry fifth page');
+}
+
+async function checkClockCorrectionAndRenewal({ api, time, ui, select, deadline, batch, unavailable }) {
+  const { find, more, notice, library } = ui;
+  const { clock, timers, callbacks } = time;
+  api.data = batch(21, 30_000);
+  await select('all');
+  async function wake() {
+    clock.sleep(31_000);
+    window.dispatchEvent(new Event('focus'));
+    await until(() => callbacks().includes(ui.refresh), library);
+  }
+  api.interrupt = () => unavailable;
+  await wake();
+  check(!find('.copy').disabled && notice.textContent.includes('stale'), 'unconfirmed clock jump');
+  api.interrupt = null;
+  await ui.refresh();
+  check(timers.size === 2 && !find('.copy').disabled, 'clock jump');
+  api.epoch += 31_000;
+  await wake();
+  check(timers.size === 1 && find('.copy').disabled, 'sleep');
+  api.epoch -= 2_000;
+  await ui.refresh();
+  check(find('.copy').disabled, 'late response');
+  api.data[0].expiresAt = deadline(7_000);
+  await ui.refresh();
+  check(!find('.copy').disabled, 'renewal');
+  api.failure = unavailable;
+  await more.onclick();
+  check(!more.hidden && find('.copy').disabled, 'expiry during failed append');
+
+}
+
+async function checkAppendAfterStaleRefresh({ api, ui, select, batch, unavailable }) {
+  const { rows, more, notice } = ui;
+  api.data = batch(21);
+  await select('all');
+  api.interrupt = () => unavailable;
+  await ui.refresh();
+  api.interrupt = null;
+  const append = more.onclick();
+  check(notice.textContent.includes('stale'), 'keep stale warning during append');
+  await append;
+  check(rows.length === 21 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
+  await ui.refresh();
+  check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
+}
+
+async function checkTitleEditAtExpiry({ api, time, ui, select, link }) {
+  const { find, rows, dialog } = ui;
+  const { advance } = time;
+  api.data = [link('brief', 5_000)];
+  await select('active');
+  find('.rename').click();
+  advance(2_000);
+  ui.pendingEdit.onUpdated(JSON.parse(JSON.stringify({ ...api.data[0], title: 'Saved' })));
+  dialog.open = false;
+  await Promise.resolve();
+  check(rows[0].hidden && document.activeElement.value === 'active', 'focus leaves hidden edited row');
+}
+
+async function checkRefreshDuringEdit({ api, ui, select, batch, unavailable }) {
+  const { find, more, notice, dialog, library } = ui;
+  api.data = batch(1);
+  await select('all');
+  api.interrupt = () => unavailable;
+  await ui.refresh();
+  const delayed = Promise.withResolvers();
+  api.interrupt = () => delayed.promise;
+  const retry = more.onclick();
+  check(more.disabled && notice.dataset.state === 'loading', 'retry pending');
+  find('.rename').click();
+  check(!more.disabled && notice.dataset.state === 'error', 'edit cancels pending retry immediately');
+  delayed.resolve(unavailable);
+  await retry;
+  check(!more.disabled && notice.textContent.includes('stale'), 'late response ignored');
+  api.interrupt = null;
+  dialog.open = false;
+  dialog.dispatchEvent(new Event('close'));
+  await until(() => more.hidden, library);
+  check(!notice.textContent.includes('stale'), 'refresh resumes after edit');
+}
+
+async function checkPausedWarning({ api, ui, select, showTwoPages, unavailable }) {
+  const { rows, more, notice } = ui;
+  await showTwoPages(81);
+  await more.onclick();
+  api.interrupt = () => unavailable;
+  await ui.refresh();
+  api.interrupt = null;
+  await more.onclick();
+  check(rows.length === 80 && notice.textContent.includes('stale') &&
+    notice.textContent.includes('Reselect'), 'stale paused list explains recovery');
+  await select('all');
+  check(rows.length === 20 && !notice.textContent, 'reselection restores live updates');
+}
+
+async function checkTimestamps({ api, time, ui, select, link }) {
+  const { find, rows, more } = ui;
+  const { advance } = time;
+  for (const invalid of [[2026], 2026, '2026', '2026-02-30T00:00:00Z']) {
+    for (const field of ['createdAt', 'expiresAt']) {
+      api.data = [{ ...link('bad'), [field]: invalid }];
+      await select('all');
+      check(!rows.length && more.textContent === 'Try again', 'invalid ' + field);
+    }
+  }
+  api.interrupt = () => Response.json({ links: [link('badClock')], serverTimeMillis: 1e30 });
+  await more.onclick();
+  check(!rows.length && more.textContent === 'Try again', 'invalid server time');
+  api.interrupt = null;
+  api.data = [{ ...link('good'), createdAt: '2026-01-01T00:00:00.123456Z' }];
+  await more.onclick();
+  check(rows.length === 1 && more.hidden, 'accept database precision on retry');
+  check(find('time').dateTime === '2026-01-01T00:00:00.123Z', 'display uses milliseconds');
+  const sample = Date.parse('2026-01-01T00:00:00.999Z');
+  const expiring = { ...link('brief'), expiresAt: '2026-01-01T00:00:00.999001Z' };
+  api.interrupt = () => Response.json({ links: [expiring], serverTimeMillis: sample });
+  await select('active');
+  check(!rows[0].hidden, 'do not expire within the sample millisecond');
+  advance(1);
+  check(rows[0].hidden, 'expire on the next millisecond');
+  api.interrupt = () => {
+    advance(10_000);
+    return Response.json({ links: [expiring], serverTimeMillis: sample });
+  };
+  await select('active');
+  check(!rows.length && more.textContent === 'Try again', 'ignore a late timeout result');
+}
+
+async function checkDuplicatePage({ api, ui, select, batch }) {
+  const { find, rows, more } = ui;
+  api.data = batch(21);
+  await select('all');
+  const first = rows[0];
+  api.interrupt = () => Response.json({ links: [api.data[0]], serverTimeMillis: api.epoch + 300_000 });
+  await more.onclick();
+  check(rows.length === 20 && rows[0] === first && more.textContent === 'Try again', 'duplicate keeps cursor');
+  check(!find('.copy').disabled, 'rejected page cannot advance displayed deadlines');
+  api.interrupt = null;
+  await more.onclick();
+  check(rows.length === 21 && more.hidden, 'retry reads original cursor');
+}
+
+async function checkPagingAfterFailure({ api, time, ui, select, batch, unavailable }) {
+  const { rows, more, notice, library } = ui;
+  const { callbacks, wait, advance } = time;
+  api.data = batch(21);
+  await select('all');
+  api.interrupt = () => unavailable;
+  await ui.refresh();
+  api.interrupt = null;
+  check(notice.dataset.state === 'error' && more.textContent === 'Load more', 'keep cursor after refresh failure');
+  advance(59_000);
+  api.failure = unavailable;
+  await more.onclick();
+  check(wait(ui.refresh) === 60_000, 'overdue append waits a full interval on failure');
+  for (const remaining of [47_000, 34_000]) {
+    advance(10_000);
+    await more.onclick();
+    check(wait(ui.refresh) === remaining, 'retry does not postpone refresh');
+  }
+  api.data[0].title = 'From refresh';
+  advance(wait(ui.refresh));
+  await until(() => callbacks().includes(ui.refresh), library);
+  check(rows[0].textContent.includes('From refresh'), 'refresh survives repeated failed appends');
+  api.failure = null;
+  await more.onclick();
+  check(rows.length === 21, 'original cursor still works');
+}
+
+async function checkInvalidDataAndRendering(fixture) {
+  const original = console.error;
+  const diagnostics = [];
+  console.error = (...args) => diagnostics.push(args.join(' '));
+  try {
+    await exerciseDisplayFailures(fixture);
+  } finally {
+    console.error = original;
+  }
+  const expected = ['read', 'deadlines', 'deadlines', 'render'].map(stage => 'Link display failed ' + stage + ' Unexpected error');
+  check(diagnostics.join() === expected.join(), 'log failure stages without private error messages');
+}
+
+async function exerciseDisplayFailures({ api, time, ui, select, link, batch }) {
+  const { list, rows, more, notice } = ui;
+  const { timers, advance } = time;
+  api.data = batch(20);
+  api.interrupt = () => { throw new Error('private application state'); };
+  await select('all');
+  const stopped = () => !rows.length && more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.';
+  check(stopped(), 'unexpected error');
+  api.interrupt = () => Response.json({ links: batch(21), serverTimeMillis: api.epoch });
+  await select('all');
+  check(!rows.length && !more.hidden, 'oversized page');
+  api.interrupt = null;
+  api.data[0].title = {};
+  await select('active');
+  check(!rows.length && !more.hidden && notice.dataset.state === 'error', 'invalid response can be retried');
+  api.data = [link('valid')];
+  list.querySelectorAll = () => { throw new Error('deadline failure'); };
+  await more.onclick();
+  delete list.querySelectorAll;
+  check(stopped() && !more.disabled, 'restore controls and release timers on deadline error');
+
+  await select('active');
+  rows[0].querySelector = () => { throw new Error('timer failure'); };
+  advance(120_000);
+  check(stopped(), 'timer failure removes controls and stops polling');
+  api.data = [link('restored')];
+  await select('active');
+  api.data[0].title = 'Force replacement';
+  list.replaceChildren = () => { throw new Error('private error'); };
+  await ui.refresh();
+  check(stopped(), 'render failure');
 }
 
 async function testDashboard() {

@@ -46,7 +46,11 @@ export function normalizeTimestamp(value) {
 }
 
 export function validateLink({ code, expiresAt }) {
-  if (!isValidCode(code) || (expiresAt != null && !normalizeTimestamp(expiresAt))) {
-    throw new Error('Invalid short link');
-  }
+  if (!isValidCode(code)) throw new Error('Invalid short link');
+  if (expiresAt == null) return null;
+  const deadline = normalizeTimestamp(expiresAt);
+  if (!deadline) throw new Error('Invalid expiry');
+  // The database floors serverTimeMillis. Keep a later fractional deadline active through that millisecond.
+  const subMillis = expiresAt.slice(23, -1);
+  return /[1-9]/.test(subMillis) ? new Date(Date.parse(deadline) + 1).toISOString() : deadline;
 }

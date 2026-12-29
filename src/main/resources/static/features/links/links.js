@@ -77,6 +77,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         return feedback.failed(kind, before, true);
       }
       const result = await pages.read(request, before, readPage);
+      if (request.current() && request.controller.signal.aborted) throw new PageReadError();
       if (!result || !request.readable()) {
         if (request.current()) feedback.cancelLoading();
         return;
@@ -141,10 +142,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   async function readPage(before, request) {
-    const start = clock.performance.now();
-    const response = await read(before, filter.value, request.pageSignal());
+    const signal = request.pageSignal();
+    let start = clock.performance.now();
+    const response = await read(before, filter.value, signal, () => {
+      start = clock.performance.now();
+    });
     const received = clock.performance.now();
-    if (!request.current()) return;
+    if (!request.current() || signal.aborted) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
     const { links, next, timestamp } = await readLinkPage(response, before, filter.value);
     return { links, next, sample: { timestamp, start, received } };

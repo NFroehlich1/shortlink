@@ -37,38 +37,40 @@ export function validateResult(link) {
 }
 
 export class PageReadError extends Error {
-  constructor(response) {
-    super('Cannot read link page');
+  constructor(response, cause) {
+    super('Cannot read link page', { cause });
     this.response = response;
   }
 }
 
 function pageUnavailable(error) {
   if (error instanceof PageReadError) throw error;
-  throw new PageReadError();
+  throw new PageReadError(undefined, error);
 }
 
-export async function listLinks(before, status = 'all', signal) {
+export async function listLinks(before, status = 'all', signal, onSend) {
   await loadPublicOrigin(signal).catch(pageUnavailable);
   const query = new URLSearchParams();
   if (status !== 'all') query.set('status', status);
   if (before) query.set('before', before);
   const params = query.toString();
   const path = params ? '/api/links?' + params : '/api/links';
+  onSend?.();
   return request(path, { credentials: 'same-origin', signal }).catch(pageUnavailable);
 }
 
 export function validateListItem(item) {
+  let expiresAt;
   try {
-    validateLink(item);
-  } catch {
-    throw new PageReadError();
+    expiresAt = validateLink(item);
+  } catch (error) {
+    throw new PageReadError(undefined, error);
   }
   const { targetUrl, title, createdAt } = item;
   if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
   const created = normalizeTimestamp(createdAt);
   if (!created) throw new PageReadError();
-  return { ...item, createdAt: created, expiresAt: normalizeTimestamp(item.expiresAt) };
+  return { ...item, createdAt: created, expiresAt };
 }
 
 export async function readLinkPage(response, before, status) {

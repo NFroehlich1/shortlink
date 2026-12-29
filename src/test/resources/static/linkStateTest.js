@@ -2,7 +2,7 @@ const root = typeof window === 'undefined' ? '../../../main/resources/static/' :
 const { PageReadError } = await import(root + 'features/links/linkApi.js');
 const { createPageFeedback } = await import(root + 'features/links/pageFeedback.js');
 const { ServerClock } = await import(root + 'features/links/linkDeadlines.js');
-const { APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createPageRequests } = await import(root + 'features/links/pageRequests.js');
+const { APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createCooldown, createPageRequests } = await import(root + 'features/links/pageRequests.js');
 
 function check(ok, reason) {
   if (!ok) throw new Error(reason);
@@ -96,10 +96,10 @@ export function createTestClock() {
       const [id, { run, due }] = [...timers].sort((a, b) => a[1].due - b[1].due)[0];
       if (due > end) break;
       timers.delete(id);
-      now = due;
+      now = Math.max(now, due);
       run();
     }
-    now = end;
+    now = Math.max(now, end);
   }
   return { clock, timers, callbacks, wait, advance };
 }
@@ -114,9 +114,34 @@ function testIndependentTimers() {
   clock.clearTimeout(first);
   advance(20);
   check(calls === 1, 'cancel only the first timer');
+  clock.setTimeout(() => advance(50), 10);
+  advance(20);
+  check(clock.performance.now() === 80, 'nested work cannot rewind time');
 }
 
 testIndependentTimers();
+
+async function testCooldownConfirmation() {
+  const { clock, advance } = createTestClock();
+  const epoch = Date.UTC(2026, 0, 1);
+  const headers = { Date: new Date(epoch).toUTCString(), 'Retry-After': '300' };
+  let attempts = 0;
+  const readTime = async () => ++attempts === 1 ? NaN : epoch + 301_000;
+  const offset = () => clock.Date.now() - clock.performance.now();
+  const cooldown = createCooldown(clock.performance.now, offset, readTime);
+  cooldown.throttle({}, new Response(null, { status: 429, headers }));
+  clock.sleep(301_000);
+  let confirmations = 0;
+  const confirmed = () => confirmations++;
+  await cooldown.confirm(confirmed);
+  await cooldown.confirm(confirmed);
+  check(attempts === 1 && cooldown.remaining() > 0, 'failed confirmation limits repeat checks');
+  advance(10_000);
+  await cooldown.confirm(confirmed);
+  check(confirmations === 1 && cooldown.remaining() <= 0, 'retry confirmation without a second clock jump');
+}
+
+await testCooldownConfirmation();
 
 async function testRequests() {
   const { clock, advance } = createTestClock();
@@ -135,6 +160,10 @@ async function testRequests() {
   });
   let readTime = async () => serverTime;
   const requests = createPageRequests(() => reads++, events, clock, view, () => readTime());
+  const expired = requests.begin(APPEND);
+  expired.pageSignal();
+  advance(10_000);
+  check(expired.current() && !expired.readable(), 'timeout keeps ownership but rejects late data');
   const pending = requests.begin(REFRESH).pageSignal();
   const append = requests.begin(APPEND);
   check(pending.aborted, 'append cancels refresh');
@@ -154,7 +183,15 @@ async function testRequests() {
   requests.finish(blocked, BLOCKED);
   advance(1_000);
   check(reads === 2, 'bounded cooldown');
+  clock.sleep(serverTime + 120_000);
+  const noDate = requests.begin(REFRESH);
+  const headers = { 'Retry-After': new Date(serverTime + 60_000).toUTCString() };
+  requests.throttle(noDate, new Response(null, { status: 429, headers }));
+  advance(299_999);
+  check(requests.begin(APPEND).throttled, 'absolute delay without server date uses the bounded maximum');
+  advance(1);
   const limited = requests.begin(REFRESH);
+  check(!limited.throttled, 'conservative delay is bounded');
   requests.throttle(limited, limitedResponse());
   requests.finish(limited, FAILED);
   clock.sleep(360_000);
@@ -188,7 +225,6 @@ async function testRequests() {
   check(reads === 4, 'failed confirmation keeps the monotonic deadline');
   const late = Promise.withResolvers();
   readTime = () => late.promise;
-  clock.sleep(301_000);
   const pendingCheck = handlers.get('focus')();
   requests.cancel();
   late.resolve(serverTime + 301_000);
