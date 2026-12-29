@@ -159,14 +159,37 @@ async function testFilterRefreshRetry(link, refresh) {
       ? Response.json({ links: [last] }) : Response.json({ links: first, next: 'code19' });
     $('#more').click();
     await until(() => $('#links').children.length === 20);
+    const now = performance.now();
+    performance.now = () => now + 61_000;
     $('#more').click();
     await until(() => $('#links').children.length === 21);
     last = { ...link, code: 'newmatch' };
-    refresh();
+    first[0] = { ...link, code: 'recent' };
     await until(() => $('#links li:last-child a').pathname === '/r/newmatch');
-    check($('#links').children.length === 21, 'refresh retains both loaded pages');
+    check($('#links').children.length === 21 && $('#links a').pathname === '/r/recent',
+      'overdue refresh follows pagination and retains both pages');
+    await testFailedPagination(first);
   } finally {
+    delete performance.now;
     window.fetch = previousFetch;
+  }
+}
+
+async function testFailedPagination(first) {
+  const now = Date.now;
+  const expiresAt = new Date(now() + 10_000).toISOString();
+  try {
+    window.fetch = async () => Response.json({ links: first.map(item => ({ ...item, expiresAt })), next: 'code19' });
+    $('#link-status [value=all]').click();
+    await until(() => !$('#more').hidden);
+    window.fetch = async () => new Response(null, { status: 503 });
+    $('#more').click();
+    Date.now = () => now() + 11_000;
+    await until(() => $('#library-message').dataset.state === 'error');
+    check($('#links .copy').disabled && $('#links .qr').disabled && !$('#more').hidden,
+      'retained rows expire after failed pagination and retry remains available');
+  } finally {
+    Date.now = now;
   }
 }
 

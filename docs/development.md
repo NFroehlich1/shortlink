@@ -140,7 +140,7 @@ The owner session lasts 15 minutes. **My links** shows the 20 newest matches fir
 
 For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
 
-While a filtered list is visible, the browser checks it again after one minute, including empty results. Checks pause during edits. Previously loaded pages refresh in order, three seconds apart to leave room for other actions. A failed check keeps the displayed rows and offers **Try again**.
+While a filtered list is visible, the browser checks it again after one minute, including empty results. Checks pause during edits. Each page updates as it arrives, with three seconds between requests to leave room for other actions. Loading more keeps the original refresh deadline. A failed request offers **Try again**.
 
 **Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
 

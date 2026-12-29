@@ -21,6 +21,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const expiryTimer = createExpiryTimer(refreshVisibleLinks);
   let status = 'all';
   let pageRequest = 0;
+  let refreshing = false;
+  let refreshDue = 0;
 
   document.querySelector('#new-link').onclick = onNewLink;
 
@@ -45,6 +47,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function hide() {
     pageRequest++;
+    refreshing = false;
     expiryTimer.stop();
     list.replaceChildren();
     more.onclick = null;
@@ -54,77 +57,104 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function refreshVisibleLinks() {
     if (status === 'all') return refreshExpiries();
-    if (document.hidden || manage.open) return scheduleFilterRefresh();
+    if (document.hidden || manage.open) {
+      refreshDue = performance.now() + filterRefreshMillis;
+      return scheduleFilterRefresh();
+    }
     loadLinks({ refresh: true });
   }
 
   function scheduleFilterRefresh() {
-    expiryTimer.schedule(Date.now() + filterRefreshMillis);
+    const remaining = Math.max(0, refreshDue - performance.now());
+    expiryTimer.schedule(Date.now() + remaining);
   }
 
   function focusFilter() {
     library.querySelector('#link-status [aria-pressed=true]').focus({ preventScroll: true });
   }
 
-  async function readPages(current, before, refresh) {
-    const rows = [];
-    let next = before;
-    do {
-      if (refresh && next) {
-        await new Promise(resolve => setTimeout(resolve, backgroundPageDelayMillis));
-        if (current !== pageRequest) return;
-        if (document.hidden || manage.open) return scheduleFilterRefresh();
-      }
-      const response = await listLinks({ status, before: next });
-      if (current !== pageRequest) return;
-      if (response.status === 401) {
-        onSessionLost('Please sign in again to see your links.');
-        return;
-      }
-      const page = await readJson(response, 200);
-      if (current !== pageRequest) return;
-      if (!Array.isArray(page.links) || page.links.length > pageSize ||
-          (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
-      rows.push(...page.links.map(linkRow));
-      next = page.next;
-    } while (refresh && next && rows.length < list.children.length);
-    return { rows, next };
+  async function readPage(before, current) {
+    const response = await listLinks({ status, before });
+    if (current !== pageRequest) return;
+    if (response.status === 401) {
+      onSessionLost('Please sign in again to see your links.');
+      return;
+    }
+    const page = await readJson(response, 200);
+    if (current !== pageRequest) return;
+    if (!Array.isArray(page.links) || page.links.length > pageSize ||
+        (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
+    return { rows: page.links.map(linkRow), next: page.next };
+  }
+
+  // Publish each refreshed page immediately. Only keep a later page behind a known cursor.
+  function replacePage(offset, rows, next) {
+    const replaced = [];
+    for (let row = list.children[offset]; row; row = row.nextElementSibling) {
+      replaced.push(row);
+      if (row.dataset.code === next) break;
+    }
+    const tail = list.children[offset + replaced.length];
+    if (rows.length !== replaced.length || rows.some((row, i) => !row.isEqualNode(replaced[i]))) {
+      if (replaced.some(row => row.contains(document.activeElement))) focusFilter();
+      for (const row of replaced) row.remove();
+      if (tail) tail.before(...rows);
+      else list.append(...rows);
+    }
+    return Boolean(tail);
+  }
+
+  function showNextPage(next) {
+    if (!next && more === document.activeElement) focusFilter();
+    more.hidden = !next;
+    more.textContent = 'Load more';
+    more.onclick = next ? () => loadLinks({ before: next }) : null;
   }
 
   async function loadLinks({ before = '', refresh = false } = {}) {
     const current = ++pageRequest;
-    expiryTimer.stop();
+    refreshing = refresh;
+    // All links must still expire while a later page is loading.
+    if (status !== 'all' || !before) expiryTimer.stop();
+    // Appending a page must not postpone an existing deadline.
+    if (!before) refreshDue = performance.now() + filterRefreshMillis;
     if (!refresh) {
       if (!before) list.replaceChildren();
       more.hidden = true;
       showFeedback(notice, 'Loading links…', 'loading');
     }
     try {
-      const result = await readPages(current, before, refresh);
-      if (!result || current !== pageRequest) return;
-      const { rows, next } = result;
-      if (refresh) {
-        if (document.hidden || manage.open) return scheduleFilterRefresh();
-        const changed = rows.length !== list.children.length ||
-          rows.some((row, index) => !row.isEqualNode(list.children[index]));
-        const focused = document.activeElement;
-        if ((changed && list.contains(focused)) || (!next && more === focused)) focusFilter();
-        if (changed) list.replaceChildren(...rows);
-      } else {
-        list.append(...rows);
-      }
-      refreshExpiries();
-      showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
-      more.hidden = !next;
-      more.textContent = 'Load more';
-      more.onclick = next ? () => loadLinks({ before: next }) : null;
+      const loaded = list.children.length;
+      let offset = 0;
+      let cursor = before;
+      do {
+        const page = await readPage(cursor, current);
+        if (!page || current !== pageRequest) return;
+        if (refresh && (document.hidden || manage.open)) return;
+        if (refresh) {
+          const keptLaterPages = replacePage(offset, page.rows, page.next);
+          if (!keptLaterPages) showNextPage(page.next);
+        } else {
+          list.append(...page.rows);
+          showNextPage(page.next);
+        }
+        offset += page.rows.length;
+        cursor = page.next;
+        if (!refresh || !cursor || offset >= loaded) break;
+        await new Promise(resolve => setTimeout(resolve, backgroundPageDelayMillis));
+      } while (current === pageRequest && !document.hidden && !manage.open);
+      if (current === pageRequest) showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
     } catch {
       if (current !== pageRequest) return;
       showFeedback(notice, 'Couldn’t load your links.', 'error');
       more.textContent = 'Try again';
       more.hidden = false;
       more.onclick = () => loadLinks({ before, refresh });
-      if (status !== 'all') scheduleFilterRefresh();
+    } finally {
+      if (current === pageRequest) {
+        refreshing = false;
+        refreshExpiries();
+      }
     }
   }
 
@@ -133,6 +163,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     validateLink(item);
     if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new Error();
     const row = document.querySelector('#link-row').content.firstElementChild.cloneNode(true);
+    row.dataset.code = code;
     bindRowActions(row, item);
     const short = row.querySelector('a');
     short.href = shortUrlFor(code);
@@ -168,7 +199,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function openAction(action, item, row) {
     // Invalidate an in-flight refresh before it can overwrite a saved edit.
-    if (status !== 'all' && notice.dataset.state !== 'loading') {
+    if (refreshing) {
+      refreshing = false;
       pageRequest++;
       scheduleFilterRefresh();
     }

@@ -77,6 +77,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	@Test
 	@Transactional
 	void includesExactlySevenDaysButExcludesTheInstantOfExpiry(@Autowired ShortLinkRepository repository) {
+		startDaylightSavingInThreeDays();
 		// The view and the filter share a statement clock, avoiding a race at both boundaries.
 		jdbc.sql("""
 				CREATE TEMP VIEW short_links AS
@@ -98,15 +99,18 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 				.extracting(link -> link.code().value()).containsExactly("now");
 	}
 
-	@Test
-	@Transactional
-	void sevenCalendarDaysCanBeShorterThanTheFilterWindow() {
-		jdbc.sql("SET LOCAL TIME ZONE 'Europe/Berlin'").update();
-		var difference = jdbc.sql("""
-				SELECT EXTRACT(EPOCH FROM ((start_at + INTERVAL '168 hours') - (start_at + INTERVAL '7 days')))
-				FROM (VALUES (TIMESTAMPTZ '2026-03-28 12:00 Europe/Berlin')) AS sample(start_at)
-				""").query(Long.class).single();
-		assertThat(difference).isEqualTo(3600);
+	// Put a daylight-saving jump three days from today so the real statement clock crosses it on every run.
+	private void startDaylightSavingInThreeDays() {
+		int transitionDay = jdbc.sql("""
+				SELECT EXTRACT(DOY FROM (now() AT TIME ZONE 'UTC' + INTERVAL '3 days'))::int - 1
+				""").query(Integer.class).single();
+		int returnDay = (transitionDay + 30) % 365;
+		String zone = "STD0DST," + transitionDay + "/2," + returnDay + "/2";
+		jdbc.sql("SELECT set_config('TimeZone', ?, true)").param(zone).query(String.class).single();
+		var calendarWeek = jdbc.sql("""
+				SELECT EXTRACT(EPOCH FROM ((now() + INTERVAL '7 days') - now())) / 3600
+				""").query(Integer.class).single();
+		assertThat(calendarWeek).isEqualTo(167);
 	}
 
 	private List<String> codes(String query) throws Exception {
