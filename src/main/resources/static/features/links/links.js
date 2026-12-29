@@ -17,9 +17,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const list = library.querySelector('#links');
   const more = library.querySelector('#more');
   const notice = library.querySelector('#library-message');
-  const manage = adapters.dialog ?? document.querySelector('#manage');
+  const dialog = adapters.dialog ?? document.querySelector('#manage');
   const expiryTimer = createExpiryTimer(refreshExpiries, clock);
-  const requests = createPageRequests(() => load(REFRESH), manage, clock);
+  const requests = createPageRequests(() => load(REFRESH), dialog, clock);
   const records = new WeakMap();
   let serverOffset;
   let status = 'all';
@@ -104,7 +104,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     }
   }
 
-  // Retries keep the requested depth until a complete response arrives.
+  // Retain the requested depth on retry.
   function showNextPage(next, depth) {
     requestedPages = depth;
     if (!next && document.activeElement === more) focusFilter();
@@ -116,7 +116,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     });
   }
 
-  // Commit all pages together so Load more always uses the visible cursor.
+  // Keep the visible cursor until all pages arrive.
   async function readPages(request, before) {
     const links = [];
     let depth = before ? requestedPages : 1;
@@ -135,8 +135,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   async function readPage(before, request) {
-    const { controller } = request;
-    const timeout = clock.setTimeout(() => controller.abort(), requestTimeoutMillis);
+    const timeout = clock.setTimeout(() => request.controller.abort(), requestTimeoutMillis);
     try {
       return await fetchPage(before, request);
     } finally {
@@ -229,7 +228,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       onUpdated(updated) {
         if (action === 'expiry') {
           onExpiryChanged(updated);
-          // Let the database decide whether the new deadline still matches.
           if (status === 'expired' || status === 'expiring-soon') {
             queueMicrotask(focusFilter);
             return loadLinks();
@@ -247,7 +245,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function refreshExpiries() {
-    // Deadlines disable actions locally. Only the server changes filter membership.
+    // Only the server changes filter membership.
     let next = Infinity;
     const now = serverOffset + clock.performance.now();
     for (const row of list.querySelectorAll('[data-expires]')) {

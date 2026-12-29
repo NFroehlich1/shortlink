@@ -10,6 +10,8 @@ export function createPageRequests(refresh, dialog, clock) {
   let clockOffset;
   let blockedUntil = 0;
   let penalty = 0;
+  const drift = () => clock.Date.now() - clock.performance.now();
+  const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
 
   function throttle(request, response) {
     request.throttled = true;
@@ -17,14 +19,11 @@ export function createPageRequests(refresh, dialog, clock) {
     const seconds = Number(response.headers.get('Retry-After')) || 0;
     blockedUntil = clock.performance.now() + Math.max(seconds, penalty) * 1000;
   }
-  const drift = () => clock.Date.now() - clock.performance.now();
 
   // Sleep can pause the monotonic clock.
   function checkClock() {
     if (Math.abs(drift() - clockOffset) > 1_000) resume();
   }
-
-  const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
 
   function cancel() {
     active?.controller.abort();

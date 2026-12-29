@@ -105,15 +105,15 @@ async function testFilterClock() {
   const rows = find('#links').children;
   let now = 0;
   let wall = 0;
-  let timer;
+  const timers = new Map();
   const clock = {
     performance: { now: () => now },
     Date: { now: () => wall },
     setTimeout(run, delay) {
-      timer = { run, delay };
-      return timer;
+      timers.set(run, delay);
+      return run;
     },
-    clearTimeout(id) { if (id === timer) timer = null; }
+    clearTimeout(run) { timers.delete(run); }
   };
   let server = Date.UTC(2020, 0, 1);
   const link = code => ({ code, targetUrl: 'https://example.org/', createdAt: new Date(server),
@@ -141,31 +141,32 @@ async function testFilterClock() {
   try {
     find('[value=expiring-soon]').click();
     await until(() => notice.dataset.state === 'empty', library);
+    const [refresh] = timers.keys();
     first = batch('code');
-    await timer.run();
+    await refresh();
     check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
     find('.delete').click();
     await more.onclick();
-    check(!timer.delay && rows.length === 20, 'overdue after deletion');
+    check(timers.get(refresh) === 0 && rows.length === 20, 'overdue after deletion');
     first = batch('new');
     failure = new Response(null, { status: 503 });
     find('.copy').focus();
-    await timer.run();
-    check(timer.delay === 60_000 && notice.dataset.state === 'error', 'backoff');
+    await refresh();
+    check(timers.get(refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
     check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
     failure = null;
     await more.onclick();
     check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
     dialog.open = true;
     second = batch('b');
-    await timer.run();
+    await refresh();
     check(rows.length === 21, 'pause editing');
     dialog.open = false;
     dialog.dispatchEvent(new Event('close'));
     await until(() => rows.length === 40, library);
     const row = rows[0];
     find('.rename').focus();
-    await timer.run();
+    await refresh();
     check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'retain expired row');
     first[0].title = 'Edited';
     failure = new Response(null, { status: 429, headers: { 'Retry-After': 8 } });
@@ -174,13 +175,13 @@ async function testFilterClock() {
       await more.onclick();
       check(signal.aborted, 'append supersedes refresh');
     };
-    await timer.run();
+    await refresh();
     const prior = reads;
     await more.onclick();
-    check(reads === prior && rows.length === 40 && timer.delay === 8_000, 'honor Retry-After');
+    check(reads === prior && rows.length === 40 && timers.get(refresh) === 8_000, 'honor Retry-After');
     failure = null;
-    now += timer.delay;
-    await timer.run();
+    now += timers.get(refresh);
+    await refresh();
     check(rows.length === 60 && reads === prior + 3 && find('.rename:focus'), 'retry depth');
     await more.onclick();
     check(rows.length === 61 && notice.textContent.includes('paused'), 'bounded refresh');
@@ -188,18 +189,17 @@ async function testFilterClock() {
     find('[value=all]').click();
     await until(() => !more.disabled, library);
     async function wake() {
-      const { run } = timer;
       wall += 31_000;
       window.dispatchEvent(new Event('focus'));
-      await until(() => timer?.run === run, library);
+      await until(() => timers.has(refresh), library);
     }
     await wake();
-    check(!find('.copy').disabled, 'clock jump');
+    check(timers.size === 2 && !find('.copy').disabled, 'expiry and refresh after jump');
     server += 31_000;
     await wake();
-    check(find('.copy').disabled, 'sleep');
+    check(timers.size === 1 && find('.copy').disabled, 'sleep');
     first[0].expiresAt = new Date(server + now + 30_000);
-    await timer.run();
+    await refresh();
     check(!find('.copy').disabled, 'renewal');
     failure = new Response(null, { status: 503 });
     await more.onclick();
