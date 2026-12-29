@@ -74,6 +74,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 			var response = api.get("/api/links?status=" + status, cookie);
 			var problem = assertProblem(response, 400);
 			assertThat(problem.get("errorCode").asString()).isEqualTo("INVALID_LINK_STATUS");
+			assertThat(problem.get("detail").asString()).contains("all", "active", "expiring-soon", "expired");
 			assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
 		}
 	}

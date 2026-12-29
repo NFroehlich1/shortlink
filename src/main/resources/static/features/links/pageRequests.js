@@ -43,7 +43,9 @@ export class LinkPages {
   }
 }
 
-// Only the latest request owns the list.
+// The list owns one timer. Starting a request cancels the previous timer and wake listeners.
+// Each page replaces the timeout. Completion schedules a refresh or just a drift check.
+// A hidden tab or open editor waits for a visibility, focus or close event before reading.
 export function createPageRequests(refresh, dialog, clock) {
   let active;
   let timer;
@@ -118,9 +120,10 @@ export function createPageRequests(refresh, dialog, clock) {
   function finish(request, outcome, paused) {
     clock.clearTimeout(timer);
     active = null;
-    if (!outcome || slept(request.started)) return resume();
+    if (!outcome || (outcome === 'complete' && slept(request.started))) return resume();
     if (outcome === 'complete') penalty = 0;
-    if (request.kind !== APPEND || paused) due = now() + intervalMillis;
+    const liveAppend = request.kind === APPEND && !paused && outcome === 'complete';
+    if (!liveAppend) due = now() + intervalMillis;
     clockOffset = drift();
     window.addEventListener('focus', checkClock);
     if (paused && outcome === 'complete') watchClock();

@@ -8,10 +8,13 @@ export class ServerClock {
   #lower = -Infinity;
   #upper = Infinity;
   #confirmed = -Infinity;
+  #lastRequest = -Infinity;
 
   observe(timestamp, sent, received) {
     if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
-    if (timestamp < this.#confirmed) return;
+    // A later request can legitimately report an earlier database clock.
+    if (sent < this.#lastRequest) return;
+    this.#lastRequest = sent;
     this.#confirmed = timestamp;
     const lower = timestamp - received;
     const upper = timestamp - sent;

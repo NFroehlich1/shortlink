@@ -1,6 +1,7 @@
 package com.example.shortener.link;
 
 import java.text.NumberFormat;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -73,7 +74,8 @@ public class ShortLinkExceptionHandler {
 
 	@ExceptionHandler(LinkStatusFilter.Invalid.class)
 	public ResponseEntity<ProblemDetail> invalidLinkStatus(HttpServletRequest request) {
-		String detail = "Choose all, active, expiring-soon or expired.";
+		var options = Arrays.stream(LinkStatusFilter.values()).map(LinkStatusFilter::parameter).toList();
+		String detail = "Choose one of " + String.join(", ", options) + ".";
 		return noStore(ErrorCode.INVALID_LINK_STATUS.problem(request, detail));
 	}
 

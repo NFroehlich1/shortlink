@@ -106,8 +106,10 @@ async function testServerClock() {
   server.observe(12_000, 6_200, 12_200);
   check(server.estimate(12_200) === 13_250, 'retain tighter bounds during slow requests');
   server.observe(90_100, 12_200, 12_400);
-  server.observe(40_000, 12_400, 12_600);
-  check(server.estimate(12_600) === 90_400, 'ignore an older sample after sleep');
+  server.observe(40_000, 12_000, 12_600);
+  check(server.estimate(12_600) === 90_400, 'discard a late response from an earlier request');
+  server.observe(40_000, 12_600, 12_800);
+  check(server.estimate(12_800) === 40_100, 'accept a backward correction on a new request');
 }
 
 async function testFilterClock() {
@@ -254,7 +256,7 @@ async function testFilterClock() {
     await refresh();
     reads = 0;
     await more.onclick();
-    check(!reads && rows.length === 40 && wait(refresh) === 8_000, 'honor Retry-After');
+    check(!reads && rows.length === 40 && wait(refresh) >= 8_000, 'honor Retry-After');
     failure = null;
     advance(wait(refresh));
     await until(() => timers.has(refresh), library);
@@ -326,6 +328,22 @@ async function testFilterClock() {
 
   }
 
+  async function checkPagingAfterFailure() {
+    data = batch(21);
+    await select('all');
+    interrupt = () => unavailable;
+    await refresh();
+    interrupt = null;
+    check(notice.dataset.state === 'error' && more.textContent === 'Load more', 'keep cursor after refresh failure');
+    advance(59_000);
+    failure = unavailable;
+    await more.onclick();
+    check(wait(refresh) === 60_000, 'overdue append waits a full interval on failure');
+    failure = null;
+    await more.onclick();
+    check(rows.length === 21, 'original cursor still works');
+  }
+
   async function checkExtremeRetryDelay() {
     interrupt = () => new Response(null, { status: 429, headers: { 'Retry-After': '999999999' } });
     await select('all');
@@ -338,6 +356,10 @@ async function testFilterClock() {
 
   async function checkInvalidDataAndRendering() {
     failure = null;
+    interrupt = () => { throw new Error('private application state'); };
+    await select('all');
+    check(more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.', 'unexpected error');
+    interrupt = null;
     data[0].title = {};
     await select('active');
     check(!rows.length && !more.hidden && notice.dataset.state === 'error', 'invalid response can be retried');
@@ -355,6 +377,7 @@ async function testFilterClock() {
     await checkRetryAfter();
     await checkSlowPagesAndSleep();
     await checkClockCorrectionAndRenewal();
+    await checkPagingAfterFailure();
     await checkExtremeRetryDelay();
     await checkInvalidDataAndRendering();
   } finally {

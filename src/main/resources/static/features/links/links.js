@@ -10,6 +10,8 @@ import { APPEND, REFRESH, LinkPages, createPageRequests } from './pageRequests.j
 
 const pageSize = 20;
 
+class PageReadError extends Error {}
+
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
   const find = selector => library.querySelector(selector);
@@ -70,7 +72,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     }
     let outcome;
     try {
-      if (request.throttled) throw new Error();
+      if (request.throttled) throw new PageReadError();
       if (clockOnly) {
         await readPage('', request);
         if (request.current()) showClockStatus();
@@ -80,15 +82,12 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         display(result, kind);
       }
       outcome = 'complete';
-    } catch {
+    } catch (error) {
       if (!request.current()) return;
+      if (!(error instanceof PageReadError)) return reportDisplayFailure();
       outcome = 'failed';
       if (clockOnly) showClockStatus('Expiry times may be stale. Retrying…');
-      else {
-        const message = request.throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
-        pages.failed(kind, message);
-        offerRetry(kind, before, message);
-      }
+      else reportReadFailure(kind, before, request.throttled);
     } finally {
       if (request.current()) {
         deadlines.refresh();
@@ -100,6 +99,23 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         }
       }
     }
+  }
+
+  function reportReadFailure(kind, before, throttled) {
+    const message = throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
+    if (kind === REFRESH && !more.hidden) {
+      // Keep Load more or an outstanding append retry available during automatic recovery.
+      return showFeedback(notice, pages.appendError || message, 'error');
+    }
+    pages.failed(kind, message);
+    offerRetry(kind, before, message);
+  }
+
+  function reportDisplayFailure() {
+    requests.cancel();
+    more.disabled = false;
+    more.hidden = true;
+    showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
   }
 
   function showClockStatus(warning) {
@@ -116,15 +132,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function display(result, kind) {
     const { links, next } = result;
-    try {
-      if (kind === APPEND) list.append(...links.map(linkRow));
-      else render(links);
-    } catch {
-      requests.cancel();
-      more.disabled = false;
-      more.hidden = true;
-      return showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
-    }
+    if (kind === APPEND) list.append(...links.map(linkRow));
+    else render(links);
     pages.commit(kind, result);
     if (pages.appendError) return offerRetry(APPEND, next, pages.appendError);
     if (!next && more.matches(':focus')) focusFilter();
@@ -140,26 +149,38 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   async function readPage(before, request) {
     const start = clock.performance.now();
-    const response = await read(before, status, request.pageSignal());
+    const signal = request.pageSignal();
+    let response;
+    try {
+      response = await read(before, status, signal);
+    } catch (error) {
+      if (signal.aborted || error instanceof TypeError) throw new PageReadError();
+      throw error;
+    }
     const received = clock.performance.now();
     if (!request.current()) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
     if (response.status === 429) requests.throttle(request, response);
-    const page = await readJson(response, 200);
+    const page = await readJson(response, 200).catch(() => { throw new PageReadError(); });
     if (!request.current()) return;
-    if (!Array.isArray(page.links) || page.links.length > pageSize ||
-        (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
+    if (!Array.isArray(page?.links) || page.links.length > pageSize ||
+        (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new PageReadError();
     page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
+    if (!Number.isFinite(timestamp)) throw new PageReadError();
     deadlines.server.observe(timestamp, start, received);
     return page;
   }
 
   function validateListItem(item) {
+    try {
+      validateLink(item);
+    } catch {
+      throw new PageReadError();
+    }
     const { targetUrl, title, createdAt } = item;
-    validateLink(item);
-    if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new Error();
-    if (!Number.isFinite(Date.parse(createdAt))) throw new Error();
+    if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new PageReadError();
+    if (!Number.isFinite(Date.parse(createdAt))) throw new PageReadError();
   }
 
   function render(links) {
