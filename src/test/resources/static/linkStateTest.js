@@ -175,11 +175,85 @@ class TestEvents {
   }
 }
 
+function focusedView() {
+  const view = new TestEvents();
+  view.document = Object.assign(new TestEvents(), { hasFocus: () => true });
+  return view;
+}
+
+async function testWakeDuringEdit() {
+  const { clock, advance, timers } = createTestClock();
+  const dialog = new TestEvents();
+  const view = focusedView();
+  const epoch = Date.UTC(2026, 0, 1);
+  let confirmations = 0;
+  let reads = 0;
+  const readTime = async () => {
+    confirmations++;
+    return epoch + clock.Date.now();
+  };
+  const requests = createPageRequests(() => reads++, dialog, clock, view, readTime);
+  function startCooldown() {
+    const request = requests.begin(REFRESH);
+    const headers = { Date: new Date(epoch + clock.Date.now()).toUTCString(), 'Retry-After': '300' };
+    requests.throttle(request, new Response(null, { status: 429, headers }));
+    requests.finish(request, FAILED);
+    dialog.open = true;
+  }
+
+  startCooldown();
+  clock.sleep(240_000);
+  await view.dispatch('focus');
+  await view.document.dispatch('visibilitychange');
+  check(!confirmations && !reads, 'no time probe while editing');
+  dialog.open = false;
+  await dialog.dispatch('close');
+  check(confirmations === 1, 'dialog close alone confirms sleep');
+  await view.dispatch('focus');
+  check(confirmations === 1, 'focus after close does not repeat confirmation');
+  advance(59_999);
+  check(!reads, 'dialog close respects the remaining server cooldown');
+  advance(1);
+  check(reads === 1, 'refresh at the confirmed deadline');
+
+  startCooldown();
+  clock.sleep(301_000);
+  requests.cancel();
+  dialog.open = false;
+  await dialog.dispatch('close');
+  check(confirmations === 1 && !timers.size, 'closing a cancelled dialog cannot restart work');
+}
+
+async function testWakeAfterFailure(paused) {
+  const { clock, advance } = createTestClock();
+  const view = focusedView();
+  let reads = 0;
+  const requests = createPageRequests(() => reads++, new TestEvents(), clock, view);
+  requests.finish(requests.begin(REFRESH), FAILED, paused);
+  clock.sleep(30_000);
+  await view.dispatch('focus');
+  advance(29_999);
+  check(!reads, 'failure recovery respects the remaining backoff');
+  advance(1);
+  check(reads === 1, 'sleep counts toward recovery after a failed refresh');
+
+  requests.finish(requests.begin(REFRESH), FAILED, paused);
+  clock.sleep(120_000);
+  await view.document.dispatch('visibilitychange');
+  await view.dispatch('focus');
+  advance(0);
+  check(reads === 2, 'resume an overdue retry only once');
+  requests.cancel();
+}
+
+await testWakeDuringEdit();
+await testWakeAfterFailure(false);
+await testWakeAfterFailure(true);
+
 async function testRequests() {
   const { clock, advance } = createTestClock();
   const dialog = new TestEvents();
-  const view = new TestEvents();
-  view.document = Object.assign(new TestEvents(), { hasFocus: () => true });
+  const view = focusedView();
   let reads = 0;
   let serverTime = Date.UTC(2026, 0, 1);
   const limitedResponse = () => new Response(null, {

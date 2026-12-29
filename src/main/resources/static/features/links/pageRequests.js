@@ -144,8 +144,10 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
 
   const cooldown = createCooldown(now, drift, serverTime);
 
-  function checkCooldown() {
+  function checkRecovery() {
     if (!ready()) return;
+    // Recompute ordinary backoff after sleep. Only the server can shorten a rate limit.
+    if (cooldown.remaining() <= 0) return schedule();
     return cooldown.confirm(schedule, () => {
       if (cooldown.remaining() <= requestTimeoutMillis) return;
       clock.clearTimeout(confirmationRetry);
@@ -159,6 +161,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   function listenForReturn(listener) {
     view.addEventListener('focus', listener);
     document.addEventListener('visibilitychange', listener);
+    dialog.addEventListener('close', listener);
   }
 
   function checkClock() {
@@ -175,18 +178,15 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     active?.controller.abort();
     active = null;
     clock.clearTimeout(timer);
-    for (const listener of [checkClock, checkCooldown, resume]) {
+    for (const listener of [checkClock, checkRecovery, resume]) {
       view.removeEventListener('focus', listener);
       document.removeEventListener('visibilitychange', listener);
+      dialog.removeEventListener('close', listener);
     }
-    dialog.removeEventListener('close', resume);
   }
 
   function schedule() {
     const remaining = cooldown.remaining();
-    if (remaining > 0) {
-      listenForReturn(checkCooldown);
-    }
     clock.clearTimeout(timer);
     const delay = Math.max(0, refreshRemaining(), remaining);
     timer = clock.setTimeout(resume, delay);
@@ -196,7 +196,6 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     if (cooldown.remaining() > 0) return schedule();
     if (ready()) return refresh();
     listenForReturn(resume);
-    dialog.addEventListener('close', resume);
   }
 
   function begin(kind) {
@@ -226,6 +225,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     clock.clearTimeout(timer);
     active = null;
     if (!outcome || (outcome === COMPLETE && slept(request.started))) return resume();
+    if (outcome !== COMPLETE) listenForReturn(checkRecovery);
     if (outcome === BLOCKED) return schedule();
     // Keep the first recovery deadline across manual retries, including success.
     if (request.kind !== APPEND || (!recovering && outcome === FAILED)) {
