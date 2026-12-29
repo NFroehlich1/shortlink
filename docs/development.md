@@ -140,7 +140,7 @@ The owner session lasts 15 minutes. **My links** shows the 20 newest matches fir
 
 For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
 
-While a filtered list is visible, the browser checks it again after one minute, including empty results. Checks pause during edits. Each page updates as it arrives, with three seconds between requests to leave room for other actions. Loading more keeps the original refresh deadline. A failed request offers **Try again**.
+Visible filters refresh one minute after each check, even when empty. Editing pauses checks. Loading more preserves the deadline. Pages update three seconds apart. **Try again** retries the requested depth after a failed refresh.
 
 **Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
 
@@ -333,14 +333,14 @@ The redirect label is always the template `/r/{code}`. HTTP metrics omit individ
 
 ### Checking status filters
 
-The `shortlink.list` timer measures repository lookups by the four accepted filter names. Rejections appear in the existing HTTP timer under a fixed error code. Neither timer includes the submitted value or cursor. A single bad filter needs no alert. Ten rate-limited responses across routes in five minutes trigger the existing `http_429` log and configured webhook.
+The `shortlink.list` timer measures lookups by the four valid filters. HTTP metrics record invalid filters by error code, omitting submitted values and cursors. Ten rate-limited responses across routes in five minutes trigger the `http_429` log and configured webhook.
 
 ```sh
 curl -fsS "$metrics/shortlink.list?tag=filter:expiring-soon"
 curl -fsS "$metrics/http.server.requests?tag=uri:/api/links&tag=error_code:INVALID_LINK_STATUS"
 ```
 
-For a local query plan check, seed one owner with 100,000 visible links, run `ANALYZE short_links` and warm the first `expiring-soon` page. Use `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` on the same query with an empty cursor and limit 21. Median execution times from three runs on PostgreSQL 17.12 were as follows.
+On PostgreSQL 17.12, seed one owner with 100,000 visible links. Run `ANALYZE short_links` and warm the first `expiring-soon` page. These are medians of three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` runs with an empty cursor and limit 21.
 
 | Deadlines | Before V11 | With V11 |
 | --- | --- | --- |

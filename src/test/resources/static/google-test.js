@@ -102,10 +102,13 @@ async function testFilterClock() {
   const link = { code: 'timed', targetUrl: 'https://example.org/timed',
     createdAt: '2026-01-01T00:00:00Z', expiresAt: new Date(Date.now() - 60_000).toISOString() };
   let links = [];
-  let tick;
+  const clock = { scheduled: 0 };
   try {
     window.setTimeout = (callback, delay, ...args) => {
-      if (delay >= 59_000 && delay <= 60_000) tick = callback;
+      if (delay >= 59_000 && delay <= 60_000) {
+        clock.tick = callback;
+        clock.scheduled++;
+      }
       else return realTimer(callback, delay === 3_000 ? 0 : delay, ...args);
     };
     window.fetch = async (path, options) => {
@@ -115,15 +118,15 @@ async function testFilterClock() {
     $('#link-status [value=expiring-soon]').click();
     await until(() => notice.dataset.state === 'empty');
     links = [link];
-    tick();
+    clock.tick();
     await until(() => $('#links a'));
     check($('#links a').pathname === '/r/timed', 'empty window gains a match despite fast client clock');
-    await testFilterRefreshRetry(link, () => tick());
+    await testFilterRefreshRetry(link, clock);
     $('#link-status [value=active]').click();
     await until(() => $('#links .expiry'));
     $('#links .expiry').click();
     links = [];
-    tick();
+    clock.tick();
     $('#manage [value=never]').click();
     $('#confirm').click();
     await until(() => !$('#manage').open);
@@ -146,21 +149,21 @@ async function testFilterClock() {
   }
 }
 
-async function testFilterRefreshRetry(link, refresh) {
+async function testFilterRefreshRetry(link, clock) {
   const previousFetch = window.fetch;
   const first = Array.from({ length: 20 }, (_, index) => ({ ...link, code: 'code' + index }));
   let last = link;
   try {
     window.fetch = async () => new Response(null, { status: 503 });
-    refresh();
+    clock.tick();
     await until(() => $('#library-message').dataset.state === 'error');
     check($('#links a').pathname === '/r/timed', 'keep previous rows on refresh failure');
     window.fetch = async path => path.includes('before=code19')
       ? Response.json({ links: [last] }) : Response.json({ links: first, next: 'code19' });
     $('#more').click();
     await until(() => $('#links').children.length === 20);
-    const now = performance.now();
-    performance.now = () => now + 61_000;
+    let time = performance.now() + 61_000;
+    performance.now = () => time;
     $('#more').click();
     await until(() => $('#links').children.length === 21);
     last = { ...link, code: 'newmatch' };
@@ -168,6 +171,24 @@ async function testFilterRefreshRetry(link, refresh) {
     await until(() => $('#links li:last-child a').pathname === '/r/newmatch');
     check($('#links').children.length === 21 && $('#links a').pathname === '/r/recent',
       'overdue refresh follows pagination and retains both pages');
+    await until(() => $('#more').hidden && !$('#library-message').textContent);
+    const boundary = first.pop();
+    first.unshift({ ...link, code: 'newer' });
+    let fail = true;
+    window.fetch = async path => {
+      if (!path.includes('before=code18')) return Response.json({ links: first, next: 'code18' });
+      time += 61_000;
+      return fail ? new Response(null, { status: 503 }) : Response.json({ links: [boundary] });
+    };
+    const scheduled = clock.scheduled;
+    clock.tick();
+    await until(() => $('#library-message').dataset.state === 'error');
+    check(clock.scheduled === scheduled + 1 && $('#links').children.length === 20, 'pause after slow failure');
+    fail = false;
+    $('#more').click();
+    await until(() => !$('#library-message').textContent);
+    check(clock.scheduled === scheduled + 2 && $('#links li:last-child a').pathname === '/r/code19',
+      'retry reaches the shifted second page then idles');
     await testFailedPagination(first);
   } finally {
     delete performance.now;
@@ -179,7 +200,7 @@ async function testFailedPagination(first) {
   const now = Date.now;
   const expiresAt = new Date(now() + 10_000).toISOString();
   try {
-    window.fetch = async () => Response.json({ links: first.map(item => ({ ...item, expiresAt })), next: 'code19' });
+    window.fetch = async () => Response.json({ links: first.map(item => ({ ...item, expiresAt })), next: first.at(-1).code });
     $('#link-status [value=all]').click();
     await until(() => !$('#more').hidden);
     window.fetch = async () => new Response(null, { status: 503 });
