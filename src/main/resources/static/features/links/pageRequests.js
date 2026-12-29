@@ -2,12 +2,15 @@ import { requestTimeoutMillis } from '../../core/http.js';
 
 const intervalMillis = 60_000;
 const maxRetryMillis = 5 * intervalMillis;
+export const INITIAL = 'initial';
 export const APPEND = 'append';
 export const REFRESH = 'refresh';
+export const COMPLETE = 'complete';
+export const BLOCKED = 'blocked';
+export const FAILED = 'failed';
 
 const livePageLimit = 3;
 
-// Keep the previous cursor and page count until a complete replacement is ready.
 export class LinkPages {
   #shown = 0;
   #appendError = '';
@@ -43,19 +46,13 @@ export class LinkPages {
   }
 }
 
-// A retry takes precedence over polling. Server cooldown applies to both.
-function nextCheck(refresh, retry, blocked) {
-  return Math.max(retry ?? refresh ?? 0, blocked);
-}
-
-// The list owns one timer. Starting a request cancels the previous timer and wake listeners.
-// Each page replaces the timeout. Completion schedules a refresh or just a drift check.
-// A hidden tab or open editor waits for a visibility, focus or close event before reading.
-export function createPageRequests(refresh, dialog, clock) {
+// One timer per list. Page timeouts replace polling until the request finishes.
+export function createPageRequests(refresh, dialog, clock, view = window) {
+  const { document } = view;
   let active;
   let timer;
-  let refreshDue;
-  let retryDue;
+  let refreshDue = 0;
+  let recovering = false;
   let clockOffset;
   let blockedUntil = 0;
   let penalty = 0;
@@ -82,14 +79,14 @@ export function createPageRequests(refresh, dialog, clock) {
     active?.controller.abort();
     active = null;
     clock.clearTimeout(timer);
-    window.removeEventListener('focus', checkClock);
-    window.removeEventListener('focus', resume);
+    view.removeEventListener('focus', checkClock);
+    view.removeEventListener('focus', resume);
     document.removeEventListener('visibilitychange', resume);
     dialog.removeEventListener('close', resume);
   }
 
   function schedule() {
-    const deadline = nextCheck(refreshDue, retryDue, blockedUntil);
+    const deadline = Math.max(refreshDue, blockedUntil);
     clock.clearTimeout(timer);
     const delay = Math.max(0, deadline - now());
     timer = clock.setTimeout(resume, delay);
@@ -98,7 +95,7 @@ export function createPageRequests(refresh, dialog, clock) {
   function resume() {
     if (now() < blockedUntil) return schedule();
     if (ready()) return refresh();
-    window.addEventListener('focus', resume);
+    view.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);
     dialog.addEventListener('close', resume);
   }
@@ -122,28 +119,26 @@ export function createPageRequests(refresh, dialog, clock) {
     timer = clock.setTimeout(watchClock, intervalMillis);
   }
 
-  // Successful appends keep the live deadline. Deep lists only resync time after sleep.
   function finish(request, outcome, paused) {
     clock.clearTimeout(timer);
     active = null;
-    if (!outcome || (outcome === 'complete' && slept(request.started))) return resume();
-    if (outcome === 'blocked') return schedule();
-    if (request.kind !== APPEND) {
+    if (!outcome || (outcome === COMPLETE && slept(request.started))) return resume();
+    if (outcome === BLOCKED) return schedule();
+    // Keep the first recovery deadline across manual retries, including success.
+    if (request.kind !== APPEND || (!recovering && outcome === FAILED)) {
       refreshDue = now() + intervalMillis;
-      retryDue = undefined;
-    } else if (outcome === 'failed') {
-      // Start one recovery window. Further clicks cannot move its deadline.
-      retryDue ??= now() + intervalMillis;
-    } else {
-      retryDue = undefined;
+      recovering = request.kind === APPEND;
     }
-    if (outcome === 'complete') {
+    if (outcome === COMPLETE) {
       penalty = 0;
       clockOffset = drift();
-      window.addEventListener('focus', checkClock);
+      view.addEventListener('focus', checkClock);
+      if (paused) {
+        recovering = false;
+        return watchClock();
+      }
     }
-    if (paused && outcome === 'complete') watchClock();
-    else schedule();
+    schedule();
   }
 
   function pauseForEdit() {

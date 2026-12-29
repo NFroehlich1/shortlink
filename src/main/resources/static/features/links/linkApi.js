@@ -33,6 +33,8 @@ export function validateResult(link) {
   if (link.shortUrl !== shortUrlFor(link.code)) throw new Error('Unexpected short URL');
 }
 
+export class PageReadError extends Error {}
+
 export async function listLinks(before, status = 'all', signal) {
   await loadPublicOrigin();
   const query = new URLSearchParams();
@@ -40,9 +42,7 @@ export async function listLinks(before, status = 'all', signal) {
   if (before) query.set('before', before);
   const params = query.toString();
   const path = params ? '/api/links?' + params : '/api/links';
-  const options = { credentials: 'same-origin' };
-  if (signal) options.signal = signal;
-  return request(path, options);
+  return request(path, { credentials: 'same-origin', signal }).catch(() => { throw new PageReadError(); });
 }
 
 export function updateLink(code, action, value) {

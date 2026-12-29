@@ -95,41 +95,12 @@ async function testStatusFilters() {
   check(rows.length === 2 && !$('#links li:not(.expired)') && more.hidden, 'retry expired');
 }
 
-function createTestClock() {
-  let now = 0;
-  let wall = 0;
-  const timers = new Map();
-  const clock = {
-    performance: { now: () => now },
-    sleep(ms) { wall += ms; },
-    Date: { now: () => now + wall },
-    setTimeout(run, delay) {
-      timers.set(run, now + delay);
-      return run;
-    },
-    clearTimeout(run) { timers.delete(run); }
-  };
-  const wait = run => timers.get(run) - now;
-  function advance(ms) {
-    const end = now + ms;
-    while (timers.size) {
-      const [run, due] = [...timers].sort((a, b) => a[1] - b[1])[0];
-      if (due > end) break;
-      timers.delete(run);
-      now = due;
-      run();
-    }
-    now = end;
-  }
-  return { clock, timers, wait, advance };
-}
-
-async function testFilterClock() {
+async function testFilterClock(createTestClock) {
   const { createLinkLibrary } = await import('/features/links/links.js');
-  let fixture = createClockFixture(createLinkLibrary);
+  let fixture = createClockFixture(createLinkLibrary, createTestClock);
   for (const name of Object.keys(fixture.tests)) {
     page.dataset.stage = name;
-    fixture ??= createClockFixture(createLinkLibrary);
+    fixture ??= createClockFixture(createLinkLibrary, createTestClock);
     try {
       await fixture.tests[name]();
     } finally {
@@ -139,7 +110,7 @@ async function testFilterClock() {
   }
 }
 
-function createClockFixture(createLinkLibrary) {
+function createClockFixture(createLinkLibrary, createTestClock) {
   const library = $('#library').cloneNode(true);
   document.body.append(library);
   const find = selector => library.querySelector(selector);
@@ -233,7 +204,9 @@ function createClockFixture(createLinkLibrary) {
     check(wait(refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
     check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
     failure = null;
-    await more.onclick();
+    const retry = more.onclick();
+    check(more.disabled, 'single retry');
+    await retry;
     check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
   }
 
@@ -368,26 +341,15 @@ function createClockFixture(createLinkLibrary) {
     check(rows.length === 21, 'original cursor still works');
   }
 
-  async function checkExtremeRetryDelay() {
-    data = batch(20);
-    interrupt = () => new Response(null, { status: 429, headers: { 'Retry-After': '9'.repeat(400) } });
-    await select('all');
-    interrupt = null;
-    check(wait(refresh) === 300_000, 'bounded cooldown');
-    advance(299_000);
-    await more.onclick();
-    check(wait(refresh) === 1_000, 'blocked click keeps deadline');
-    advance(1_000);
-    await until(() => timers.has(refresh), library);
-    check(rows.length === 20, 'recovered after bounded cooldown');
-  }
-
   async function checkInvalidDataAndRendering() {
     data = batch(20);
     interrupt = () => { throw new Error('private application state'); };
     await select('all');
     const stopped = () => more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.';
     check(stopped(), 'unexpected error');
+    interrupt = () => Response.json({ links: batch(21), serverTimeMillis: server });
+    await select('all');
+    check(!rows.length && !more.hidden, 'oversized page');
     interrupt = null;
     data[0].title = {};
     await select('active');
@@ -406,7 +368,7 @@ function createClockFixture(createLinkLibrary) {
 
   const tests = { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
-    checkExtremeRetryDelay, checkInvalidDataAndRendering };
+    checkInvalidDataAndRendering };
   return { tests, close };
 }
 
@@ -850,8 +812,8 @@ async function testSignOut() {
 try {
   await testLinkLibrary();
   await testStatusFilters();
-  await import('./linkStateTest.js');
-  await testFilterClock();
+  const { createTestClock } = await import('./linkStateTest.js');
+  await testFilterClock(createTestClock);
   await testDashboard();
   await testLateDashboardResponse();
   await testSessionRestore();

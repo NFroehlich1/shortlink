@@ -2,13 +2,13 @@ import { readJson } from '../../core/http.js';
 import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
-import { listLinks, shortUrlFor } from './linkApi.js';
+import { listLinks, PageReadError, shortUrlFor } from './linkApi.js';
 import { createLinkDeadlines } from './linkDeadlines.js';
 import { destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { validateLink } from './linkValidation.js';
-import { APPEND, REFRESH, LinkPages, createPageRequests } from './pageRequests.js';
+import { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createPageRequests } from './pageRequests.js';
 
-class PageReadError extends Error {}
+const pageSize = 20;
 
 function validateListItem(item) {
   try {
@@ -68,44 +68,42 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     list.replaceChildren();
     more.hidden = true;
     pages = new LinkPages();
-    return load('initial');
+    return load(INITIAL);
   }
 
-  async function load(kind, before) {
+  async function load(kind, before, { retry } = {}) {
     const request = requests.begin(kind);
     const restoreFocus = more.matches(':focus');
     const clockOnly = kind === REFRESH && pages.paused;
-    if (kind !== REFRESH) {
+    if (kind !== REFRESH || retry) {
       more.disabled = true;
       showFeedback(notice, 'Loading links…', 'loading');
     }
     let outcome;
     try {
       if (request.throttled) {
-        outcome = 'blocked';
+        outcome = BLOCKED;
         return reportReadFailure(kind, before, true);
       }
-      if (clockOnly) await syncClock(request);
-      else {
+      if (clockOnly) {
+        await readPage('', request);
+        if (!request.current()) return;
+        showRefreshStatus();
+      } else {
         const result = await pages.read(request, before, readPage);
         if (!result || !request.readable()) return;
         display(result, kind);
       }
-      outcome = 'complete';
+      outcome = COMPLETE;
     } catch (error) {
       if (!request.current()) return;
       if (!(error instanceof PageReadError)) return reportDisplayFailure(error);
-      outcome = 'failed';
+      outcome = FAILED;
       if (clockOnly) showRefreshStatus('Expiry times may be stale. Retrying…');
       else reportReadFailure(kind, before, request.throttled);
     } finally {
       if (request.current()) finishLoad(request, outcome, restoreFocus);
     }
-  }
-
-  async function syncClock(request) {
-    await readPage('', request);
-    if (request.current()) showRefreshStatus();
   }
 
   function finishLoad(request, outcome, restoreFocus) {
@@ -121,7 +119,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   function reportReadFailure(kind, before, throttled) {
     const message = throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
     if (kind === REFRESH && !more.hidden) {
-      return showRefreshStatus('Refresh failed. Results may be stale.');
+      return showRefreshStatus(message + ' Results may be stale.');
     }
     pages.failed(kind, message);
     offerRetry(kind, before, message);
@@ -144,7 +142,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     showFeedback(notice, message, 'error');
     more.textContent = 'Try again';
     more.hidden = false;
-    more.onclick = () => load(kind, before);
+    more.onclick = () => load(kind, before, { retry: true });
   }
 
   function display(result, kind) {
@@ -166,14 +164,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   async function readPage(before, request) {
     const start = clock.performance.now();
-    const signal = request.pageSignal();
-    let response;
-    try {
-      response = await read(before, status, signal);
-    } catch (error) {
-      if (signal.aborted || error instanceof TypeError) throw new PageReadError();
-      throw error;
-    }
+    const response = await read(before, status, request.pageSignal());
     const received = clock.performance.now();
     const wall = clock.Date.now();
     if (!request.current()) return;
@@ -181,7 +172,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (response.status === 429) requests.throttle(request, response);
     const page = await readJson(response, 200).catch(() => { throw new PageReadError(); });
     if (!request.current()) return;
-    if (!Array.isArray(page?.links)) throw new PageReadError();
+    if (!Array.isArray(page?.links) || page.links.length > pageSize) throw new PageReadError();
     if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
     page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
@@ -242,7 +233,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         validateListItem(updated);
         if (action === 'expiry') {
           onExpiryChanged(updated);
-          if (!row.isConnected || row.hidden || needsRefilter()) {
+          if (!row.isConnected || row.hidden || ['expired', 'expiring-soon'].includes(status)) {
             queueMicrotask(focusFilter);
             return selectStatus(status);
           }
@@ -256,10 +247,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         deadlines.refresh();
       }
     });
-  }
-
-  function needsRefilter() {
-    return status === 'expired' || status === 'expiring-soon';
   }
 
   function hasVisibleLinks() {

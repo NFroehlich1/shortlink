@@ -161,22 +161,22 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 ### Filter links by expiry
 
-Test clock and paging without Chrome with `node src/test/resources/static/linkStateTest.js`.
+Run clock and paging tests with `node src/test/resources/static/linkStateTest.js`.
 
-`GET /api/links` accepts one `status`.
+`GET /api/links` accepts one `status` for your undeleted links.
 
-- `all` (default) lists your undeleted links.
+- `all` (default)
 - `active` includes permanent and unexpired links.
-- `expiring-soon` includes active links with up to 168 hours left, even across daylight saving changes.
+- `expiring-soon` covers the next 168 hours, including across DST.
 - `expired` includes the deadline.
 
-Pass `next` as `before` with the same `status`. Deploy the API first for `serverTimeMillis` (Unix ms).
+Pass `next` as `before` with the same filter. Deploy the API first for `serverTimeMillis` (Unix ms).
 
-The focused list refreshes each minute except during edits. Beyond three pages, reselect the filter to refresh the results. Visible links still expire locally. Request timing bounds the clock estimate. A better sample can correct a premature expiry. The server always makes the final decision.
+Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses request timing and can be corrected. Server time is authoritative.
 
-The library backs off on HTTP 429 and caps `Retry-After` at five minutes. Monitor `shortlink.list` by filter and HTTP errors by code in [metrics](#local-health-and-metrics). Ten HTTP 429s in five minutes trigger the `http_429` log and configured [alert](#security-alerts).
+HTTP 429 pauses reads for up to five minutes. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
 
-PostgreSQL 17.12, 100k links, first page, three warm `expiring-soon` runs (median). Permanent links, parallel scan 3.244 ms vs V11 expiry index 0.020 ms. All expired 0.031 ms, due in an hour 0.019 ms (creation index). V11 may block writes.
+V11 may block writes. PostgreSQL 17.12, 100k links, median of three warm first pages for `expiring-soon`. Permanent links 3.244 ms (parallel scan) to 0.020 ms (expiry index), expired 0.031 ms, due in one hour 0.019 ms (creation index).
 
 ### Expiry, deletion and QR codes
 
