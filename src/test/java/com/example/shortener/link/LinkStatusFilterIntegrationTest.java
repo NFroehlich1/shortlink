@@ -85,8 +85,8 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 				       statement_timestamp() + remaining AS expires_at
 				FROM users CROSS JOIN (VALUES
 				    ('now', INTERVAL '0 seconds'),
-				    ('week', INTERVAL '7 days'),
-				    ('later', INTERVAL '7 days 1 microsecond')
+				    ('week', INTERVAL '168 hours'),
+				    ('later', INTERVAL '168 hours 1 microsecond')
 				) AS deadlines(code, remaining)
 				""").update();
 
@@ -96,6 +96,17 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 				.extracting(link -> link.code().value()).containsExactly("week");
 		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRED, null, 20))
 				.extracting(link -> link.code().value()).containsExactly("now");
+	}
+
+	@Test
+	@Transactional
+	void sevenCalendarDaysCanBeShorterThanTheFilterWindow() {
+		jdbc.sql("SET LOCAL TIME ZONE 'Europe/Berlin'").update();
+		var difference = jdbc.sql("""
+				SELECT EXTRACT(EPOCH FROM ((start_at + INTERVAL '168 hours') - (start_at + INTERVAL '7 days')))
+				FROM (VALUES (TIMESTAMPTZ '2026-03-28 12:00 Europe/Berlin')) AS sample(start_at)
+				""").query(Long.class).single();
+		assertThat(difference).isEqualTo(3600);
 	}
 
 	private List<String> codes(String query) throws Exception {

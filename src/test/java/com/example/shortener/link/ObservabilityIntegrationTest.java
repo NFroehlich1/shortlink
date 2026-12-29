@@ -3,6 +3,7 @@ package com.example.shortener.link;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -54,6 +55,23 @@ class ObservabilityIntegrationTest extends GoogleLoginTestSupport {
 		int rejectedCreations = exhaustRejectedRequestQuota();
 		await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertRequestCounts(rejectedCreations));
 		assertPublishedMetricsDoNotContainInputs(path);
+	}
+
+	@Test
+	void filterRejectionsAndLatencyUseBoundedLabels() throws Exception {
+		var cookie = signInOwner();
+		assertThat(api.get("/api/links?status=expiring-soon", cookie).statusCode()).isEqualTo(200);
+		var rejected = api.get("/api/links?status=private-filter", cookie);
+		assertThat(rejected.statusCode()).isEqualTo(400);
+		assertThat(rejected.body()).doesNotContain("private-filter");
+		await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+			checkCount("GET", "/api/links", "400", "INVALID_LINK_STATUS", 1);
+			var lookup = meters.get("shortlink.list").tag("filter", "expiring-soon").timer();
+			assertThat(lookup.count()).isOne();
+			assertThat(lookup.totalTime(TimeUnit.NANOSECONDS)).isPositive();
+		});
+		assertThat(management.get("/actuator/metrics/http.server.requests").body())
+				.contains("INVALID_LINK_STATUS").doesNotContain("private-filter");
 	}
 
 	private void sendInvalidRequests() throws Exception {

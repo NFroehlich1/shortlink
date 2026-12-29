@@ -38,7 +38,8 @@ export async function listLinks({ status, before }) {
   const query = new URLSearchParams();
   if (status !== 'all') query.set('status', status);
   if (before) query.set('before', before);
-  const path = query.size ? '/api/links?' + query : '/api/links';
+  const params = query.toString();
+  const path = params ? '/api/links?' + params : '/api/links';
   return request(path, { credentials: 'same-origin' });
 }
 

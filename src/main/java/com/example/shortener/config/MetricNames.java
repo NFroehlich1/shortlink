@@ -2,6 +2,7 @@ package com.example.shortener.config;
 
 /** Names shared by the components that record metrics and the dashboard that reads them. */
 public final class MetricNames {
+	public static final String LINK_LIST = "shortlink.list";
 	public static final String CODE_COLLISIONS = "shortlink.code.collisions";
 	public static final String SHARED_LOOKUPS = "shortlink.lookup.shared";
 	public static final String HTTP_REQUESTS = "http.server.requests";

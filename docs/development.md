@@ -140,6 +140,8 @@ The owner session lasts 15 minutes. **My links** shows the 20 newest matches fir
 
 For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtered page using the previous response’s `next` code. PostgreSQL evaluates expiry on each request. An empty, unknown or repeated status returns `400 INVALID_LINK_STATUS`.
 
+While a filtered list is visible, the browser checks it again after one minute, including empty results. Checks pause during edits. Previously loaded pages refresh in order, three seconds apart to leave room for other actions. A failed check keeps the displayed rows and offers **Try again**.
+
 **Copy** copies the complete short URL. The list hides destination queries and fragments. A valid unsent URL, alias and expiry choice may be kept in this tab's session storage during the Google redirect. The app removes the draft on return and only restores it within five minutes. **Sign out** revokes the app session and clears the list. It leaves the Google account signed in at Google.
 
 Opening the home page with an active owner session takes you to **My links**. **New link** opens the editor. If you sign in with an unsent URL, the editor keeps your draft until you choose **Shorten link**. Tabs recheck the server on return and on sign-in or sign-out notifications. These notifications carry no credentials or link data.
@@ -329,6 +331,24 @@ curl -fsS "$metrics/http.server.requests?tag=uri:/r/%7Bcode%7D&tag=status:302"
 
 The redirect label is always the template `/r/{code}`. HTTP metrics omit individual short codes, target URLs, credentials and query strings. Data stays in memory and resets on restart. No external metrics service is required.
 
+### Checking status filters
+
+The `shortlink.list` timer measures repository lookups by the four accepted filter names. Rejections appear in the existing HTTP timer under a fixed error code. Neither timer includes the submitted value or cursor. A single bad filter needs no alert. Ten rate-limited responses across routes in five minutes trigger the existing `http_429` log and configured webhook.
+
+```sh
+curl -fsS "$metrics/shortlink.list?tag=filter:expiring-soon"
+curl -fsS "$metrics/http.server.requests?tag=uri:/api/links&tag=error_code:INVALID_LINK_STATUS"
+```
+
+For a local query plan check, seed one owner with 100,000 visible links, run `ANALYZE short_links` and warm the first `expiring-soon` page. Use `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` on the same query with an empty cursor and limit 21. Median execution times from three runs on PostgreSQL 17.12 were as follows.
+
+| Deadlines | Before V11 | With V11 |
+| --- | --- | --- |
+| All permanent | Parallel sequential scan, 3.244 ms | Owner and expiry index, 0.018 ms |
+| All expire in one hour | Owner and creation index, 0.050 ms | Same index, 0.032 ms |
+
+These warm reads exclude network time and write costs. V11 indexes only visible links with a deadline. Allow for a write lock during index creation on an existing table.
+
 ## API errors
 
 Application errors use `application/problem+json`. Match the HTTP status and the stable `errorCode` field. The human-readable `detail` can change.
@@ -340,6 +360,7 @@ When the validator can locate the error, `position` counts from 1 in UTF-16 code
 | HTTP | `errorCode` | Meaning |
 | --- | --- | --- |
 | 400 | `INVALID_URL` | The target is missing, blank or otherwise malformed. |
+| 400 | `INVALID_LINK_STATUS` | Supply one supported status or omit it. |
 | 400 | `INVALID_EXPIRY` | The lifetime is invalid, out of range or missing from an expiry update. |
 | 400 | `INVALID_CODE` | The supplied alias is empty or malformed. When available, `position` gives the first invalid character in the alias, counting from 1. |
 | 400 | `INVALID_TITLE` | The title is too long, contains disallowed characters or is missing from a title update or check. |

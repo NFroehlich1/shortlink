@@ -95,6 +95,81 @@ async function testStatusFilters() {
     'retry retains the expired filter');
 }
 
+async function testFilterClock() {
+  page.dataset.stage = 'server-timed status filters';
+  const realTimer = window.setTimeout;
+  const notice = $('#library-message');
+  const link = { code: 'timed', targetUrl: 'https://example.org/timed',
+    createdAt: '2026-01-01T00:00:00Z', expiresAt: new Date(Date.now() - 60_000).toISOString() };
+  let links = [];
+  let tick;
+  try {
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay >= 59_000 && delay <= 60_000) tick = callback;
+      else return realTimer(callback, delay === 3_000 ? 0 : delay, ...args);
+    };
+    window.fetch = async (path, options) => {
+      if (options.method === 'PUT') return Response.json({ ...link, expiresAt: null });
+      return Response.json({ links, next: null });
+    };
+    $('#link-status [value=expiring-soon]').click();
+    await until(() => notice.dataset.state === 'empty');
+    links = [link];
+    tick();
+    await until(() => $('#links a'));
+    check($('#links a').pathname === '/r/timed', 'empty window gains a match despite fast client clock');
+    await testFilterRefreshRetry(link, () => tick());
+    $('#link-status [value=active]').click();
+    await until(() => $('#links .expiry'));
+    $('#links .expiry').click();
+    links = [];
+    tick();
+    $('#manage [value=never]').click();
+    $('#confirm').click();
+    await until(() => !$('#manage').open);
+    check($('#links .expiry')?.textContent.includes('No expiry'), 'refresh during editing preserves the saved row');
+
+    const expired = $('#link-status [value=expired]');
+    links = [link];
+    expired.click();
+    await until(() => $('#links .expired'));
+    $('#links .expiry').focus();
+    $('#links .expiry').click();
+    links = [];
+    $('#manage [value=never]').click();
+    $('#confirm').click();
+    await until(() => !$('#manage').open && notice.dataset.state === 'empty');
+    check(document.activeElement === expired, 'renewal returns focus to the selected filter');
+  } finally {
+    window.fetch = realFetch;
+    window.setTimeout = realTimer;
+  }
+}
+
+async function testFilterRefreshRetry(link, refresh) {
+  const previousFetch = window.fetch;
+  const first = Array.from({ length: 20 }, (_, index) => ({ ...link, code: 'code' + index }));
+  let last = link;
+  try {
+    window.fetch = async () => new Response(null, { status: 503 });
+    refresh();
+    await until(() => $('#library-message').dataset.state === 'error');
+    check($('#links a').pathname === '/r/timed', 'keep previous rows on refresh failure');
+    window.fetch = async path => path.includes('before=code19')
+      ? Response.json({ links: [last] }) : Response.json({ links: first, next: 'code19' });
+    $('#more').click();
+    await until(() => $('#links').children.length === 20);
+    $('#more').click();
+    await until(() => $('#links').children.length === 21);
+    last = { ...link, code: 'newmatch' };
+    refresh();
+    await until(() => $('#links li:last-child a').pathname === '/r/newmatch');
+    check($('#links').children.length === 21, 'refresh retains both loaded pages');
+  } finally {
+    window.fetch = previousFetch;
+  }
+}
+
 async function testDashboard() {
   page.dataset.stage = 'monitoring';
   check(!$('#admin-nav').hidden, 'admin navigation');
@@ -533,6 +608,7 @@ async function testSignOut() {
 try {
   await testLinkLibrary();
   await testStatusFilters();
+  await testFilterClock();
   await testDashboard();
   await testLateDashboardResponse();
   await testSessionRestore();

@@ -104,6 +104,20 @@ class SecurityAlertsTest {
 	}
 
 	@Test
+	void individualBadFiltersStayInMetricsWhileThrottledRequestsRaiseOneAlert(CapturedOutput logs) {
+		var invalid = meters.timer("http.server.requests", "uri", "/api/links", "status", "400",
+				"error_code", "INVALID_LINK_STATUS");
+		invalid.record(Duration.ofMillis(1));
+		alerts.checkLastFiveMinutes();
+		assertThat(received).isEmpty();
+		var rejected = meters.timer("http.server.requests", "uri", "/api/links", "status", "429");
+		for (int request = 0; request < 10; request++) rejected.record(Duration.ofMillis(1));
+		alerts.checkLastFiveMinutes();
+		assertNotice("http_429", "FIRING", 10, 10);
+		assertThat(logs.getAll()).contains("http_429", "FIRING").doesNotContain("private-hook");
+	}
+
+	@Test
 	void retriesFailedDeliveryOncePerMinuteAndNeverFollowsRedirects(CapturedOutput logs) {
 		responses.add(503);
 		responses.add(307);
