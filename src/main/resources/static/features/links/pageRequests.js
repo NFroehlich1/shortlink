@@ -1,4 +1,7 @@
-const interval = 60_000;
+const intervalMillis = 60_000;
+export const APPEND = 'append';
+export const REFRESH = 'refresh';
+export const SKIPPED = 'skipped';
 
 // Only the latest request owns the list. A skipped check waits for focus, a finished one waits a minute.
 export function createPageRequests(refresh, dialog, clock) {
@@ -32,13 +35,13 @@ export function createPageRequests(refresh, dialog, clock) {
 
   function finish(request, outcome) {
     active = null;
-    if (outcome === 'skipped') return resume();
-    if (request.kind !== 'append' || request.throttled) due = clock.performance.now() + interval;
+    if (outcome === SKIPPED) return resume();
+    if (request.kind !== APPEND || request.throttled) due = clock.performance.now() + intervalMillis;
     timer = clock.setTimeout(resume, Math.max(0, due - clock.performance.now()));
   }
 
   function pauseForEdit() {
-    if (active?.kind !== 'refresh') return false;
+    if (active?.kind !== REFRESH) return false;
     cancel();
     dialog.addEventListener('close', resume);
     return true;

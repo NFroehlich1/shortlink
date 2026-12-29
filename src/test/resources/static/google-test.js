@@ -106,11 +106,15 @@ async function testFilterClock() {
   const notice = find('#library-message');
   const rows = find('#links').children;
   let now = 0;
+  let wall = 0;
   let timer;
+  const resumed = Promise.withResolvers();
   const clock = {
     performance: { now: () => now },
+    Date: { now: () => wall },
     setTimeout(run, delay) {
       timer = { run, delay };
+      clock.onSchedule?.();
       return timer;
     },
     clearTimeout(id) { if (id === timer) timer = null; }
@@ -155,9 +159,11 @@ async function testFilterClock() {
     dialog.open = true;
     paused.run();
     check(timer === paused && rows.length === 21, 'editing pauses scheduled requests');
+    clock.onSchedule = resumed.resolve;
     dialog.open = false;
     dialog.dispatchEvent(new Event('close'));
-    await until(() => timer && timer !== paused && !more.disabled, library);
+    await resumed.promise;
+    check(timer !== paused, 'closing the dialog resumes checks');
     const pending = timer.run();
     const cancelled = signal;
     first[0].expiresAt = new Date(server + now + 30_000);
@@ -166,6 +172,9 @@ async function testFilterClock() {
     check(!timer && cancelled.aborted, 'switching filters cancels timer and request');
     await until(() => !more.disabled, library);
     check(!find('.copy').disabled, 'active before pagination');
+    wall += 31_000;
+    window.dispatchEvent(new Event('focus'));
+    check(find('.copy').disabled, 'wake from sleep with a paused monotonic clock');
     fail = true;
     await more.onclick();
     check(!more.hidden && find('.copy').disabled, 'retained rows expire on failed pagination');

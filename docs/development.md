@@ -172,7 +172,9 @@ For example, `GET /api/links?status=expired&before=aB3kLm9Q` continues a filtere
 
 Only the focused tab refreshes filters. Checks pause for one minute after success or failure. Editing pauses checks. Changing filters resets the cursor. Loading more keeps the filter and refresh deadline. Pages update three seconds apart. **Try again** retries the requested depth after a failed refresh.
 
-#### Measuring status filters
+#### Testing status filters
+
+Run `./mvnw -Dtest=LinkStatusFilterIntegrationTest test` to check the expiry boundaries, owner isolation, invalid filters and pagination across tied creation times.
 
 See [Local health and metrics](#local-health-and-metrics) for setup. The `shortlink.list` timer measures lookups by the four valid filters. HTTP metrics record invalid filters by error code, omitting submitted values and cursors. Ten rate-limited responses across routes in five minutes trigger the `http_429` log and configured webhook.
 
@@ -476,8 +478,6 @@ Run `./mvnw clean verify` with Docker running. The integration tests use disposa
 Run `./mvnw -Dtest=DatabaseRoleIntegrationTest test` to check a fresh database, repeated setup, upgrades from V1 and V9, and incorrect grants. [TestDatabase](../src/test/java/com/example/shortener/database/TestDatabase.java) supplies the shared PostgreSQL test configuration.
 
 [TestPostgres](../src/test/java/com/example/shortener/database/TestPostgres.java) starts a local container with a random loopback port and a temporary database password. The tests need the Docker CLI on the host. The container receives no Docker socket and mounts no host data. Closing the test process input stops PostgreSQL and Docker removes the container. If startup fails, check `docker info` and pull the pinned image with `docker compose pull db`.
-
-Run `./mvnw -Dtest=LinkStatusFilterIntegrationTest test` to check the expiry boundaries, owner isolation, invalid filters and pagination across tied creation times.
 
 Run `./mvnw -Dtest=AdminRepositoryIntegrationTest test` to check the dashboard counts against PostgreSQL. [AdminRepositoryIntegrationTest](../src/test/java/com/example/shortener/admin/AdminRepositoryIntegrationTest.java) covers empty results, expiry, deletion and renewal. The exact deadline test uses a temporary view so the deadline and the count share the same database timestamp.
 

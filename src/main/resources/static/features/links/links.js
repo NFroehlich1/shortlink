@@ -1,11 +1,11 @@
-import { readJson } from '../../core/http.js';
+import { readJson, requestTimeoutMillis } from '../../core/http.js';
 import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, shortUrlFor } from './linkApi.js';
 import { createExpiryTimer, destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { isValidCode, validateLink } from './linkValidation.js';
-import { createPageRequests } from './pageRequests.js';
+import { APPEND, REFRESH, SKIPPED, createPageRequests } from './pageRequests.js';
 
 const pageSize = 20;
 // Space out background pages so they do not consume the account's entire management quota.
@@ -20,7 +20,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const manage = adapters.dialog ?? document.querySelector('#manage');
   const expiryTimer = createExpiryTimer(refreshExpiries);
   const requests = createPageRequests(refreshPages, manage, clock);
-  let serverEpoch;
+  let serverTime;
   let status = 'all';
   let requestedPages = 1;
 
@@ -36,6 +36,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function selectStatus(value) {
+    window.addEventListener('focus', refreshExpiries);
     status = value;
     for (const button of filters) button.setAttribute('aria-pressed', button.value === status);
     loadLinks();
@@ -46,6 +47,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function hide() {
+    window.removeEventListener('focus', refreshExpiries);
     requests.cancel();
     expiryTimer.stop();
     list.replaceChildren();
@@ -57,7 +59,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   async function run(kind, load, retry) {
     const request = requests.begin(kind);
     const restoreFocus = more === document.activeElement;
-    more.disabled = true;
+    more.disabled = kind !== REFRESH || more.onclick === refreshPages;
     let outcome;
     try {
       outcome = await load(request);
@@ -66,7 +68,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       }
     } catch {
       if (!request.current()) return;
-      const message = kind === 'refresh' ? 'Refresh incomplete. Try again.' : 'Couldn’t load your links.';
+      const message = kind === REFRESH ? 'Refresh incomplete. Try again.' : 'Couldn’t load your links.';
       showFeedback(notice, request.throttled ? 'Too many requests. Try again later.' : message, 'error');
       more.textContent = 'Try again';
       more.hidden = false;
@@ -89,6 +91,15 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   async function readPage(before, request) {
+    const timeout = setTimeout(() => request.controller.abort(), requestTimeoutMillis);
+    try {
+      return await fetchPage(before, request);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function fetchPage(before, request) {
     const response = await read(before, status, request.controller.signal);
     if (!request.current()) return;
     if (response.status === 401) {
@@ -102,7 +113,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
     const timestamp = Date.parse(response.headers.get('Date'));
     if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
-    serverEpoch = timestamp - clock.performance.now();
+    const wall = clock.Date.now();
+    const tick = clock.performance.now();
+    // Some monotonic clocks pause during sleep. Use elapsed time, never the browser's absolute date.
+    serverTime = () => timestamp + Math.max(clock.Date.now() - wall, clock.performance.now() - tick);
     return { rows: page.links.map(linkRow), next: page.next };
   }
 
@@ -120,11 +134,11 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       requestedPages = 1;
     }
     showFeedback(notice, 'Loading links…', 'loading');
-    return run(before ? 'append' : 'initial', async request => {
+    return run(before ? APPEND : 'initial', async request => {
       const page = await readPage(before, request);
       if (!page || !request.current()) return;
       list.append(...page.rows);
-      requestedPages = Math.max(1, Math.ceil(list.children.length / pageSize));
+      requestedPages = Math.max(requestedPages, Math.ceil(list.children.length / pageSize));
       showNextPage(page.next);
       return 'complete';
     }, () => loadLinks(before));
@@ -132,13 +146,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   // A changed page invalidates every cursor after it. Keep the requested depth across failed retries.
   function refreshPages() {
-    return run('refresh', async request => {
+    return run(REFRESH, async request => {
       let cursor = '';
       for (let index = 0; index < requestedPages; index++) {
         if (index) await pause();
-        if (!request.current() || !requests.ready()) return 'skipped';
+        if (!request.current() || !requests.ready()) return SKIPPED;
         const page = await readPage(cursor, request);
-        if (!page || !request.current() || !requests.ready()) return 'skipped';
+        if (!page || !request.current() || !requests.ready()) return SKIPPED;
         cursor = page.next;
         const last = !cursor || index + 1 === requestedPages;
         replacePage(index * pageSize, page, last);
@@ -238,7 +252,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   function refreshExpiries() {
     // Deadlines disable actions locally. Only the server changes filter membership.
     let next = Infinity;
-    const now = serverEpoch + clock.performance.now();
+    if (!serverTime) return expiryTimer.stop();
+    const now = serverTime();
     for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
       const deadline = Date.parse(row.dataset.expires);
       if (deadline > now) next = Math.min(next, deadline);

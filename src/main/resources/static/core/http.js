@@ -1,7 +1,6 @@
-const requestTimeoutMillis = 8_000;
+export const requestTimeoutMillis = 8_000;
 
 export function request(path, options = {}) {
-  const timeout = AbortSignal.timeout(requestTimeoutMillis);
   return fetch(path, {
     mode: 'same-origin',
     credentials: 'omit',
@@ -9,7 +8,7 @@ export function request(path, options = {}) {
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
     ...options,
-    signal: options.signal && AbortSignal.any ? AbortSignal.any([options.signal, timeout]) : timeout
+    signal: options.signal ?? AbortSignal.timeout(requestTimeoutMillis)
   });
 }
 
