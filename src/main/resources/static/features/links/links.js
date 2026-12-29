@@ -17,7 +17,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const more = find('#more');
   const notice = find('#library-message');
   const expiryTimer = createExpiryTimer(refreshExpiries, clock);
-  const requests = createPageRequests(() => load(REFRESH), document.querySelector('#manage'), clock);
+  const dialog = adapters.dialog ?? document.querySelector('#manage');
+  const requests = createPageRequests(() => load(REFRESH), dialog, clock);
   const records = new WeakMap();
   let serverOffset = -Infinity;
   let status = 'all';
@@ -69,8 +70,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     let outcome;
     try {
       if (request.throttled) throw new Error();
-      if (clockOnly) await readPage('', request);
-      else {
+      if (clockOnly) {
+        await readPage('', request);
+        if (request.current()) showFeedback(notice, listMessage());
+      } else {
         const result = await pages.read(request, before, readPage);
         if (!result || !request.readable()) return;
         display(result, kind);
@@ -79,7 +82,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     } catch {
       if (!request.current()) return;
       outcome = 'failed';
-      if (!clockOnly) offerRetry(kind, before, request.throttled);
+      if (clockOnly) showFeedback(notice, 'Expiry times may be stale. Retrying…', 'error');
+      else offerRetry(kind, before, request.throttled);
     } finally {
       if (request.current()) {
         refreshExpiries();
@@ -103,8 +107,15 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function display(result, kind) {
     const { links, next } = result;
-    if (kind === APPEND) list.append(...links.map(linkRow));
-    else render(links);
+    try {
+      if (kind === APPEND) list.append(...links.map(linkRow));
+      else render(links);
+    } catch {
+      requests.cancel();
+      more.disabled = false;
+      more.hidden = true;
+      return showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
+    }
     if (pages.commit(kind, result)) return offerRetry(APPEND, next);
     showFeedback(notice, listMessage(), 'empty');
     if (!next && more.matches(':focus')) focusFilter();
@@ -114,11 +125,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function focusFilter() {
-    find('#link-status [aria-pressed=true]').focus({ preventScroll: true });
+    find('#link-status [aria-pressed=true]').focus();
   }
 
   async function readPage(before, request) {
-    const response = await read(before, status, request.controller.signal);
+    const start = clock.performance.now();
+    const response = await read(before, status, request.pageSignal());
+    // Approximate the database observation between send and arrival of the headers.
+    const midpoint = (start + clock.performance.now()) / 2;
     if (!request.current()) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
     if (response.status === 429) requests.throttle(request, response);
@@ -126,10 +140,18 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (!request.current()) return;
     if (!Array.isArray(page.links) || page.links.length > pageSize ||
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
+    page.links.forEach(validateListItem);
     const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
     if (!Number.isFinite(timestamp)) throw new Error();
-    serverOffset = Math.max(serverOffset, timestamp - clock.performance.now());
+    serverOffset = Math.max(serverOffset, timestamp - midpoint);
     return page;
+  }
+
+  function validateListItem(item) {
+    const { targetUrl, title, createdAt } = item;
+    validateLink(item);
+    if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new Error();
+    if (!Number.isFinite(Date.parse(createdAt))) throw new Error();
   }
 
   function render(links) {
@@ -144,15 +166,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     list.replaceChildren(...rows);
     if (focused) {
       const row = rows.find(row => row.dataset.code === focused.dataset.code);
-      if (row) row.querySelector(action ? '.' + action : 'a').focus({ preventScroll: true });
+      if (row) row.querySelector(action ? '.' + action : 'a').focus();
       else focusFilter();
     }
   }
 
   function linkRow(item) {
-    const { code, targetUrl, createdAt, expiresAt, title } = item;
-    validateLink(item);
-    if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new Error();
+    const { code, targetUrl, createdAt, expiresAt } = item;
     const row = document.querySelector('#link-row').content.firstElementChild.cloneNode(true);
     bindRowActions(row, item);
     const short = row.querySelector('a');
@@ -200,9 +220,10 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         refreshExpiries();
       },
       onUpdated(updated) {
+        validateListItem(updated);
         if (action === 'expiry') {
           onExpiryChanged(updated);
-          if (!row.isConnected || status === 'expired' || status === 'expiring-soon') {
+          if (!row.isConnected || needsRefilter()) {
             queueMicrotask(focusFilter);
             return selectStatus(status);
           }
@@ -218,9 +239,16 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     });
   }
 
+  function needsRefilter() {
+    return status === 'expired' || status === 'expiring-soon';
+  }
+
+  function activeOnly() {
+    return status === 'active' || status === 'expiring-soon';
+  }
+
   function refreshExpiries() {
     let next = Infinity;
-    const activeOnly = status === 'active' || status === 'expiring-soon';
     const now = serverOffset + clock.performance.now();
     for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
       const deadline = Date.parse(row.dataset.expires);
@@ -228,7 +256,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         next = Math.min(next, deadline);
         continue;
       }
-      if (activeOnly) {
+      if (activeOnly()) {
         if (row.matches(':focus-within')) focusFilter();
         row.remove();
         if (!list.children.length && notice.dataset.state !== 'error') {

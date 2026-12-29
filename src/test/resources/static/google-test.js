@@ -101,7 +101,9 @@ async function testFilterClock() {
   document.body.append(library);
   const find = selector => library.querySelector(selector);
   const more = find('#more');
-  const rows = find('#links').children;
+  const list = find('#links');
+  const rows = list.children;
+  const notice = find('#library-message');
   let now = 0;
   let wall = 0;
   const timers = new Map();
@@ -109,15 +111,29 @@ async function testFilterClock() {
     performance: { now: () => now },
     Date: { now: () => now + wall },
     setTimeout(run, delay) {
-      timers.set(run, delay);
+      timers.set(run, now + delay);
       return run;
     },
     clearTimeout(run) { timers.delete(run); }
   };
+  const wait = run => timers.get(run) - now;
+  function advance(ms) {
+    const end = now + ms;
+    while (timers.size) {
+      const [run, due] = [...timers].sort((a, b) => a[1] - b[1])[0];
+      if (due > end) break;
+      timers.delete(run);
+      now = due;
+      run();
+    }
+    now = end;
+  }
   let server = Date.UTC(2020, 0, 1);
   const deadline = ms => new Date(server + now + ms);
-  const link = code => ({ code, targetUrl: 'https://example.org/', createdAt: new Date(server), expiresAt: deadline(120_000) });
-  const batch = count => Array.from({ length: count }, (_, i) => link('code' + i));
+  const link = (code, lifetime = 120_000) => ({
+    code, targetUrl: 'https://example.org/', createdAt: new Date(server), expiresAt: deadline(lifetime)
+  });
+  const batch = (count, lifetime) => Array.from({ length: count }, (_, i) => link('code' + i, lifetime));
   let data = [];
   let interrupt;
   const unavailable = new Response(null, { status: 503 });
@@ -126,51 +142,59 @@ async function testFilterClock() {
   async function read(before, status, signal) {
     reads++;
     if (interrupt) return interrupt(signal);
-    if (before) now += 61_000;
+    const serverTimeMillis = server + now + 1_500;
+    advance(3_000);
+    signal.throwIfAborted();
     if (failure && before) return failure;
     const start = data.findIndex(item => item.code === before) + 1;
     const links = data.slice(start, start + 20);
     const next = start + 20 < data.length ? links.at(-1).code : null;
-    return Response.json({ links, next, serverTimeMillis: server + now });
+    return Response.json({ links, next, serverTimeMillis });
   }
-  const dialog = $('#manage');
+  const dialog = document.createElement('dialog');
   const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
-  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read });
+  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
   async function select(status) {
     find('[value=' + status + ']').click();
     await until(() => !more.disabled, library);
   }
-  try {
-    let refresh;
-    for (const status of ['expiring-soon', 'active']) {
-      data = [];
+  let refresh;
+
+  async function checkFilteredDeadlines() {
+    for (const status of ['active', 'expiring-soon']) {
+      data = status === 'active' ? [link('short', 2_000)] : [];
       await select(status);
+      check(!rows.length, status + ' is empty on arrival');
       [refresh] = timers.keys();
-      data = batch(20);
+      data = batch(20, 10_000);
       await refresh();
       check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
       find('.copy').focus();
-      const expire = [...timers.keys()].find(callback => callback !== refresh);
-      now += timers.get(expire);
-      expire();
+      advance(7_000);
       check(!rows.length && document.activeElement.value === status, status + ' expiry and focus');
     }
-    data = batch(21);
+  }
+
+  async function checkDeletionAndRetry() {
+    data = batch(21, 67_000);
     await select('all');
+    advance(59_000);
     find('.delete').click();
     await more.onclick();
-    check(timers.get(refresh) === 0 && rows.length === 20, 'overdue after deletion');
+    check(wait(refresh) === 0 && rows.length === 20, 'overdue after deletion');
     data = batch(21);
-    data[0].code = 'new0';
-    data[0].expiresAt = deadline(30_000);
+    data[0] = link('new0', 12_000);
     failure = unavailable;
     find('.copy').focus();
     await refresh();
-    check(timers.get(refresh) === 60_000 && find('#library-message').dataset.state === 'error', 'backoff');
+    check(wait(refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
     check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
     failure = null;
     await more.onclick();
     check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
+  }
+
+  async function checkFocusDuringEdits() {
     dialog.open = true;
     data.push(...batch(61).slice(21));
     await refresh();
@@ -182,7 +206,11 @@ async function testFilterClock() {
     find('.rename').focus();
     await refresh();
     check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'row focus');
+  }
+
+  async function checkRetryAfter() {
     data[0].title = 'Edited';
+    advance(55_000);
     const utc = ms => new Date(server + ms).toUTCString();
     const headers = { Date: utc(0), 'Retry-After': utc(8_000) };
     failure = new Response(null, { status: 429, headers });
@@ -194,30 +222,44 @@ async function testFilterClock() {
     await refresh();
     reads = 0;
     await more.onclick();
-    check(!reads && rows.length === 40 && timers.get(refresh) === 8_000, 'honor Retry-After');
+    check(!reads && rows.length === 40 && wait(refresh) === 8_000, 'honor Retry-After');
     failure = null;
-    now += timers.get(refresh);
-    await refresh();
+    advance(wait(refresh));
+    await until(() => timers.has(refresh), library);
     check(reads === 2 && find('.rename:focus'), 'displayed depth');
+  }
+
+  async function checkSlowPagesAndSleep() {
     await more.onclick();
     failure = unavailable;
     await more.onclick();
     failure = null;
     reads = 0;
+    data[59].title = 'Last edited';
     await refresh();
+    check(rows[59].textContent.includes('Last edited'), 'three slow pages');
     check(rows.length === 60 && reads === 3 && more.textContent === 'Try again', 'failed fourth page');
     data[60] = link('last');
     await more.onclick();
-    check(rows.length === 61 && find('#library-message').textContent.includes('paused'), 'bounded refresh');
-    const watcher = [...timers.keys()].find(callback => timers.get(callback) === 60_000);
+    check(rows.length === 61 && notice.textContent.includes('paused'), 'bounded refresh');
+    const watcher = [...timers.keys()].find(callback => wait(callback) === 60_000);
     reads = 0;
     await watcher();
     check(!reads, 'no deep polling');
     server += 120_000;
     wall += 120_000;
+    interrupt = () => unavailable;
     await watcher();
+    check(notice.dataset.state === 'error' && wait(refresh) === 60_000, 'failed clock sync');
+    interrupt = null;
+    reads = 0;
+    await refresh();
     check(reads === 1 && rows.length === 61 && rows[60].matches('.expired'), 'sleep without focus event');
-    data[0].expiresAt = deadline(30_000);
+    check(notice.textContent.includes('paused'), 'clear stale clock warning on recovery');
+  }
+
+  async function checkClockCorrectionAndRenewal() {
+    data = batch(21, 30_000);
     await select('all');
     async function wake() {
       wall += 31_000;
@@ -232,13 +274,36 @@ async function testFilterClock() {
     server -= 2_000;
     await refresh();
     check(find('.copy').disabled, 'late response');
-    data[0].expiresAt = deadline(30_000);
+    data[0].expiresAt = deadline(7_000);
     await refresh();
     check(!find('.copy').disabled, 'renewal');
     failure = unavailable;
     await more.onclick();
     check(!more.hidden && find('.copy').disabled, 'expiry during failed append');
+
+  }
+
+  async function checkInvalidDataAndRendering() {
+    failure = null;
+    data[0].title = {};
+    await select('active');
+    check(!rows.length && !more.hidden && notice.dataset.state === 'error', 'invalid response can be retried');
+    data = [link('valid')];
+    list.replaceChildren = () => { throw new Error('private error'); };
+    await more.onclick();
+    check(more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.', 'render failure');
+  }
+
+  try {
+    await checkFilteredDeadlines();
+    await checkDeletionAndRetry();
+    await checkFocusDuringEdits();
+    await checkRetryAfter();
+    await checkSlowPagesAndSleep();
+    await checkClockCorrectionAndRenewal();
+    await checkInvalidDataAndRendering();
   } finally {
+    delete list.replaceChildren;
     view.hide();
     library.remove();
   }

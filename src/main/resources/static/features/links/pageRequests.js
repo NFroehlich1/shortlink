@@ -92,10 +92,14 @@ export function createPageRequests(refresh, dialog, clock) {
   function begin(kind) {
     cancel();
     const controller = new AbortController();
-    timer = clock.setTimeout(() => controller.abort(), requestTimeoutMillis);
+    function pageSignal() {
+      clock.clearTimeout(timer);
+      timer = clock.setTimeout(() => controller.abort(), requestTimeoutMillis);
+      return controller.signal;
+    }
     const current = () => controller === active?.controller;
     const readable = () => current() && (kind !== REFRESH || ready());
-    active = { kind, controller, current, readable, started: drift(), throttled: now() < blockedUntil };
+    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled: now() < blockedUntil };
     return active;
   }
 
@@ -104,6 +108,8 @@ export function createPageRequests(refresh, dialog, clock) {
     timer = clock.setTimeout(watchClock, intervalMillis);
   }
 
+  // Appends keep the original refresh deadline. Deep lists only resync time after sleep.
+  // Failed reads retry on the next cycle, respecting server backoff even on focus.
   function finish(request, outcome, paused) {
     clock.clearTimeout(timer);
     active = null;

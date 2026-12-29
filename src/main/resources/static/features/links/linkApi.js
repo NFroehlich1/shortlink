@@ -40,7 +40,9 @@ export async function listLinks(before, status = 'all', signal) {
   if (before) query.set('before', before);
   const params = query.toString();
   const path = params ? '/api/links?' + params : '/api/links';
-  return request(path, { credentials: 'same-origin', signal });
+  const options = { credentials: 'same-origin' };
+  if (signal) options.signal = signal;
+  return request(path, options);
 }
 
 export function updateLink(code, action, value) {
