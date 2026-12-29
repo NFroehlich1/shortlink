@@ -104,7 +104,7 @@ class SecurityAlertsTest {
 	}
 
 	@Test
-	void individualBadFiltersStayInMetricsWhileThrottledRequestsRaiseOneAlert(CapturedOutput logs) {
+	void onlyThrottlingTriggersAnAlert(CapturedOutput logs) {
 		var invalid = meters.timer("http.server.requests", "uri", "/api/links", "status", "400",
 				"error_code", "INVALID_LINK_STATUS");
 		invalid.record(Duration.ofMillis(1));

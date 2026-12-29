@@ -57,7 +57,7 @@ class ObservabilityIntegrationTest extends GoogleLoginTestSupport {
 	}
 
 	@Test
-	void filterRejectionsAndLatencyUseBoundedLabels() throws Exception {
+	void recordsOnlyKnownFilterLabels() throws Exception {
 		var cookie = signInOwner();
 		assertThat(api.get("/api/links?status=expiring-soon", cookie).statusCode()).isEqualTo(200);
 		var rejected = api.get("/api/links?status=private-filter", cookie);

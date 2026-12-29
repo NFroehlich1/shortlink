@@ -16,7 +16,7 @@ export function displayShortUrl(element, url) {
 }
 
 // Each view needs one timer, even when it displays many links. The server enforces expiry.
-export function createExpiryTimer(refresh) {
+export function createExpiryTimer(refresh, { Date, setTimeout, clearTimeout } = window) {
   // Browsers store a timeout delay as a signed 32-bit count of milliseconds.
   const maximumDelayMillis = 2_147_483_647;
   let timer;

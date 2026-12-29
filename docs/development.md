@@ -168,18 +168,13 @@ The editor checks availability after a pause in typing. A unique index enforces 
 - `expiring-soon` means more than zero and at most 168 hours left.
 - `expired` includes the exact deadline.
 
-Keep `status` and pass `next` as `before`. Switching filters starts over. Expiry uses `serverTimeMillis` (Unix ms).
-The focused library rechecks after a minute, spacing pages three seconds apart. Editing pauses checks. **Try again** retries immediately.
+Pass `next` as `before` with the same status. Deploy the API first. Older servers lack the database timestamp `serverTimeMillis` (Unix ms) and support only All links.
 
-[Metrics](#local-health-and-metrics) include `shortlink.list` by filter and `http.server.requests` by error code. Ten throttled requests in five minutes trigger the `http_429` log and configured webhook.
+Focused tabs check up to three pages each minute. Editing pauses checks. For longer lists select the filter again to refresh.
 
-PostgreSQL 17.12, 100,000 links per owner, first `expiring-soon` page (limit 21). Median of three warm `EXPLAIN ANALYZE` runs before and after V11 with explicit bounds.
+[Metrics](#local-health-and-metrics) expose `shortlink.list` by filter and HTTP counts by error code. Ten 429s in five minutes trigger the `http_429` log and configured webhook.
 
-- Permanent links, parallel scan to expiry index, 3.244 to 0.011 ms.
-- All due in one hour, creation index both times, 0.050 to 0.010 ms.
-- All expired, V11 alone used two bitmap scans (0.023 ms), explicit bounds one index scan (0.012 ms).
-
-Index creation may block writes.
+PostgreSQL 17.12, 100,000 links, first `expiring-soon` page, median of three warm `EXPLAIN ANALYZE` runs. V11 replaces a parallel scan with an expiry index for permanent links (3.244 to 0.020 ms). All expired took 0.031 ms. All due in an hour used the creation index (0.019 ms). Creating the index may block writes.
 
 ### Expiry, deletion and QR codes
 

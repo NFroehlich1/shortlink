@@ -57,11 +57,12 @@ public class ShortLinkController {
 	}
 
 	record LinkPage(List<ShortLinkResponse> links, String next, long serverTimeMillis) {
-		static LinkPage from(List<ShortLink> rows) {
+		static LinkPage from(LinkSnapshot snapshot) {
+			var rows = snapshot.links();
 			boolean hasMore = rows.size() > PAGE_SIZE;
 			var links = rows.stream().limit(PAGE_SIZE).map(ShortLinkResponse::from).toList();
 			String next = hasMore ? links.getLast().code() : null;
-			return new LinkPage(links, next, System.currentTimeMillis());
+			return new LinkPage(links, next, snapshot.checkedAt().toEpochMilli());
 		}
 	}
 

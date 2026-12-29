@@ -55,47 +55,44 @@ async function testLinkLibrary() {
 async function testStatusFilters() {
   page.dataset.stage = 'link status filters';
   const filters = $('#link-status');
-  const active = $('#link-status [value=active]');
+  const select = value => filters.querySelector('[value="' + value + '"]');
+  const more = $('#more');
+  const notice = $('#library-message');
+  const rows = $('#links').children;
+  const active = select('active');
   active.focus();
   active.click();
-  await until(() => !$('#more').hidden);
-  check(document.activeElement === active && filters.querySelector('[aria-pressed=true]') === active,
-    'selected filter keeps keyboard focus');
-  check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth,
-    'filter controls fit the narrow screen');
-  check($('#links').children.length === 20 && !$('#links .expired'), 'filter resets the previous cursor');
-  $('#more').focus();
-  $('#more').click();
-  await until(() => $('#links').children.length > 20);
-  await until(() => !$('#more').disabled);
-  check(document.activeElement === active, 'last page returns focus to the filter');
-  check($('#links').children.length === 22 && !$('#links .expired') && $('#more').hidden, 'load more active links');
+  await until(() => !more.hidden);
+  check(active.matches(':focus[aria-pressed=true]'), 'selected filter keeps focus');
+  check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth, 'mobile fit');
+  check(rows.length === 20 && !$('#links .expired'), 'reset cursor');
+  more.focus();
+  more.click();
+  await until(() => rows.length > 20 && !more.disabled);
+  check(rows.length === 22 && !$('#links .expired') && more.hidden && active.matches(':focus'), 'last page');
 
-  const notice = $('#library-message');
   const delayed = Promise.withResolvers();
   const started = Promise.withResolvers();
   window.fetch = () => {
     started.resolve();
     return delayed.promise;
   };
-  $('#link-status [value=expired]').click();
+  select('expired').click();
   await started.promise;
   window.fetch = realFetch;
-  $('#link-status [value=expiring-soon]').click();
+  select('expiring-soon').click();
   delayed.resolve(new Response(null, { status: 401 }));
   await until(() => notice.dataset.state === 'empty');
-  check(!$('#sign-out').hidden, 'a late response from another filter cannot end the session');
-  check(!$('#links').children.length && notice.textContent.includes('No links match')
-    && $('#expiry-window').checkVisibility(), 'explain the empty seven-day window');
+  check(!$('#sign-out').hidden, 'ignore stale 401');
+  check(!rows.length && notice.textContent.includes('No links match') && $('#expiry-window').checkVisibility(), 'window');
 
   window.fetch = async () => new Response(null, { status: 503 });
-  $('#link-status [value=expired]').click();
+  select('expired').click();
   await until(() => notice.dataset.state === 'error');
   window.fetch = realFetch;
-  $('#more').click();
-  await until(() => $('#links').children.length);
-  check($('#links').children.length === 2 && !$('#links li:not(.expired)') && $('#more').hidden,
-    'retry retains the expired filter');
+  more.click();
+  await until(() => rows.length);
+  check(rows.length === 2 && !$('#links li:not(.expired)') && more.hidden, 'retry expired');
 }
 
 async function testFilterClock() {
@@ -125,91 +122,88 @@ async function testFilterClock() {
   let first = [];
   let second = [link('last')];
   let interrupt;
+  let failure;
   let reads = 0;
-  let fail = false;
-  let signal;
-  async function read(before, status, current) {
-    signal = current;
-    if (before) now += 61_000;
-    if (fail && before) return new Response(null, { status: 503 });
+  async function read(before, status, signal) {
     reads++;
+    if (interrupt) return interrupt(signal);
+    if (before) now += 61_000;
+    if (failure && before) return failure;
     let links = first;
     if (before) links = before === 'b19' ? batch('c') : second;
+    if (before === 'c19') links = [link('last')];
     const next = links.length === 20 ? links.at(-1).code : null;
     return Response.json({ links, next, serverTimeMillis: server + now });
   }
   const dialog = document.createElement('dialog');
   const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
-  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog, pause: () => interrupt?.() });
+  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
   try {
     find('[value=expiring-soon]').click();
-    await until(() => timer, library);
-    check(notice.dataset.state === 'empty', 'empty window schedules refresh');
+    await until(() => notice.dataset.state === 'empty', library);
     first = batch('code');
     await timer.run();
-    check(rows.length === 20 && !find('.copy').disabled, 'trust the server despite fast client clock');
+    check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
     find('.delete').click();
     await more.onclick();
-    check(timer.delay === 0 && rows.length === 20, 'pagination preserves overdue check');
-    first.unshift(link('new'));
-    first.pop();
-    fail = true;
+    check(!timer.delay && rows.length === 20, 'overdue after deletion');
+    first = batch('new');
+    failure = new Response(null, { status: 503 });
+    find('.copy').focus();
     await timer.run();
-    check(timer.delay === 60_000 && notice.dataset.state === 'error', 'slow failure backs off');
-    check(find('.copy').disabled && find('.qr').disabled && !find('a').hasAttribute('href'),
-      'deadlines disable actions even when refresh fails');
-    fail = false;
+    check(timer.delay === 60_000 && notice.dataset.state === 'error', 'backoff');
+    check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
+    failure = null;
     await more.onclick();
-    check(timer.delay === 60_000 && rows.length === 21 && rows[0].querySelector('a').textContent.endsWith('/new'),
-      'retry loads shifted second page and idles');
-    const paused = timer;
+    check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
     dialog.open = true;
-    paused.run();
-    check(timer === paused && rows.length === 21, 'editing pauses scheduled requests');
     second = batch('b');
+    await timer.run();
+    check(rows.length === 21, 'pause editing');
     dialog.open = false;
     dialog.dispatchEvent(new Event('close'));
-    await until(() => timer && timer !== paused, library);
-    check(rows.length === 40, 'close resumes refresh');
+    await until(() => rows.length === 40, library);
     const row = rows[0];
-    const rename = find('.rename');
-    rename.focus();
+    find('.rename').focus();
     await timer.run();
-    check(row === rows[0] && row.matches('.expired') && rename.matches(':focus'), 'retain expired row and focus');
-    first[0].title = 'Updated';
-    fail = true;
-    interrupt = () => more.onclick();
+    check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'retain expired row');
+    first[0].title = 'Edited';
+    failure = new Response(null, { status: 429, headers: { 'Retry-After': 8 } });
+    interrupt = async signal => {
+      interrupt = null;
+      await more.onclick();
+      check(signal.aborted, 'append supersedes refresh');
+    };
     await timer.run();
-    check(rows.length === 40 && more.textContent === 'Try again', 'failed append preserves visible pages');
-    interrupt = null;
-    fail = false;
-    reads = 0;
+    const prior = reads;
+    await more.onclick();
+    check(reads === prior && rows.length === 40 && timer.delay === 8_000, 'honor Retry-After');
+    failure = null;
+    now += timer.delay;
     await timer.run();
-    check(rows.length === 60 && reads === 3 && find('.rename').matches(':focus'), 'retry requested depth and focus');
-    const pending = timer.run();
-    const cancelled = signal;
+    check(rows.length === 60 && reads === prior + 3 && find('.rename:focus'), 'retry depth');
+    await more.onclick();
+    check(rows.length === 61 && notice.textContent.includes('paused'), 'bounded refresh');
     first[0].expiresAt = new Date(server + now + 30_000);
     find('[value=all]').click();
-    await pending;
-    check(cancelled.aborted, 'switching filters cancels request');
     await until(() => !more.disabled, library);
-    check(!find('.copy').disabled, 'active before pagination');
     async function wake() {
+      const { run } = timer;
       wall += 31_000;
       window.dispatchEvent(new Event('focus'));
-      await until(() => timer, library);
+      await until(() => timer?.run === run, library);
     }
     await wake();
-    check(!find('.copy').disabled, 'clock jump keeps valid links');
+    check(!find('.copy').disabled, 'clock jump');
     server += 31_000;
     await wake();
-    check(find('.copy').disabled, 'server confirms expiry after sleep');
+    check(find('.copy').disabled, 'sleep');
     first[0].expiresAt = new Date(server + now + 30_000);
     await timer.run();
-    check(!find('.copy').disabled, 'renewal restores actions');
-    fail = true;
+    check(!find('.copy').disabled, 'renewal');
+    failure = new Response(null, { status: 503 });
     await more.onclick();
-    check(!more.hidden && find('.copy').disabled, 'retained rows expire on failed pagination');
+    check(!more.hidden && find('.copy').disabled, 'expiry during failed append');
   } finally {
     view.hide();
     library.remove();

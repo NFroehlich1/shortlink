@@ -5,20 +5,20 @@ import { dateLabel } from '../../shared/dateFormat.js';
 import { listLinks, shortUrlFor } from './linkApi.js';
 import { createExpiryTimer, destinationLabel, displayShortUrl } from './linkDisplay.js';
 import { isValidCode, validateLink } from './linkValidation.js';
-import { APPEND, REFRESH, SKIPPED, createPageRequests } from './pageRequests.js';
+import { APPEND, REFRESH, createPageRequests } from './pageRequests.js';
 
 const pageSize = 20;
 // Leave management quota for interactive requests.
-const waitForQuota = () => new Promise(resolve => setTimeout(resolve, 3_000));
+const livePages = 3;
 
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
-  const { library = document.querySelector('#library'), read = listLinks, clock = window, pause = waitForQuota } = adapters;
+  const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
   const filters = library.querySelectorAll('#link-status button');
   const list = library.querySelector('#links');
   const more = library.querySelector('#more');
   const notice = library.querySelector('#library-message');
   const manage = adapters.dialog ?? document.querySelector('#manage');
-  const expiryTimer = createExpiryTimer(refreshExpiries);
+  const expiryTimer = createExpiryTimer(refreshExpiries, clock);
   const requests = createPageRequests(() => load(REFRESH), manage, clock);
   const records = new WeakMap();
   let serverOffset;
@@ -42,7 +42,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     loadLinks();
   }
 
-  function emptyMessage() {
+  function listMessage() {
+    if (requestedPages > livePages) return 'Updates paused. Select a filter to refresh.';
+    if (list.children.length) return '';
     return status === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
 
@@ -70,27 +72,29 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       more.disabled = true;
       showFeedback(notice, 'Loading links…', 'loading');
     }
-    let outcome = SKIPPED;
+    let outcome;
     try {
+      if (request.throttled) throw new Error();
       const result = await readPages(request, before);
       if (!result || !request.readable()) return;
       if (kind === APPEND) list.append(...result.links.map(linkRow));
       else render(result.links);
       showNextPage(result.next, result.depth);
-      showFeedback(notice, list.children.length ? '' : emptyMessage(), 'empty');
+      showFeedback(notice, listMessage(), 'empty');
       outcome = 'complete';
     } catch {
       if (!request.current()) return;
       outcome = 'failed';
-      const message = kind === REFRESH ? 'Refresh incomplete. Try again.' : 'Couldn’t load your links.';
-      showFeedback(notice, request.throttled ? 'Too many requests. Try again later.' : message, 'error');
+      const message = request.throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
+      showFeedback(notice, message, 'error');
       more.textContent = 'Try again';
       more.hidden = false;
       more.onclick = () => load(kind, before);
     } finally {
       if (request.current()) {
-        requests.finish(request, outcome);
         refreshExpiries();
+        if (requestedPages <= livePages) requests.finish(request, outcome);
+        else requests.cancel();
         more.disabled = false;
         if (restoreFocus && document.activeElement === document.body) {
           if (more.hidden) focusFilter();
@@ -123,7 +127,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!page.next || depth === requestedPages) return { links, next: page.next, depth };
       before = page.next;
       depth++;
-      await pause();
     }
   }
 
@@ -132,29 +135,27 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   async function readPage(before, request) {
-    const timeout = setTimeout(() => request.controller.abort(), requestTimeoutMillis);
+    const { controller } = request;
+    const timeout = clock.setTimeout(() => controller.abort(), requestTimeoutMillis);
     try {
       return await fetchPage(before, request);
     } finally {
-      clearTimeout(timeout);
+      clock.clearTimeout(timeout);
     }
   }
 
   async function fetchPage(before, request) {
     const response = await read(before, status, request.controller.signal);
     if (!request.current()) return;
-    if (response.status === 401) {
-      onSessionLost('Please sign in again to see your links.');
-      return;
-    }
-    request.throttled = response.status === 429;
+    if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
+    if (response.status === 429) requests.throttle(request, response);
     const page = await readJson(response, 200);
     if (!request.current()) return;
     if (!Array.isArray(page.links) || page.links.length > pageSize ||
         (page.next != null && (!isValidCode(page.next) || page.links.length !== pageSize))) throw new Error();
-    if (!Number.isFinite(page.serverTimeMillis)) throw new Error();
-    serverOffset = page.serverTimeMillis - clock.performance.now();
-    if (!before) refreshExpiries();
+    const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
+    if (!Number.isFinite(timestamp)) throw new Error();
+    serverOffset = timestamp - clock.performance.now();
     return page;
   }
 
@@ -255,13 +256,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!expired) next = Math.min(next, deadline);
       if (row.classList.contains('expired') !== expired) setExpired(row, expired);
     }
-    expiryTimer.schedule(Date.now() + (next - now));
+    expiryTimer.schedule(clock.Date.now() + (next - now));
   }
 
   return { show, hide };
 }
 
 function setExpired(row, expired) {
+  if (expired && row.querySelector('a:focus, .copy:focus, .qr:focus')) row.querySelector('.expiry').focus();
   row.classList.toggle('expired', expired);
   const link = row.querySelector('a');
   if (expired) link.removeAttribute('href');

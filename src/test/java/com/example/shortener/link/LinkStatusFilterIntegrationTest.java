@@ -16,8 +16,8 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	@Autowired TestLinks testLinks;
 
 	@Test
-	void filtersOnlyTheOwnersVisibleLinksAndReevaluatesRenewals() throws Exception {
-		var otherOwner = testLinks.registerOwner("another-owner");
+	void filtersOwnedLinksAfterRenewal() throws Exception {
+		var otherOwner = testLinks.registerOwner("other");
 		jdbc.sql("""
 				INSERT INTO short_links (owner_id, code, target_url, expires_at)
 				SELECT owner_id, code, 'https://example.org/' || code, now() + lifetime
@@ -47,7 +47,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	}
 
 	@Test
-	void filtersBeforePagingAndBreaksCreationTimeTiesByCode() throws Exception {
+	void filtersBeforePagingWithTiedTimes() throws Exception {
 		String otherCookie = signInOtherUser();
 		var otherOwner = testLinks.ownerId(TestGoogleProvider.OTHER_USER.subject());
 		jdbc.sql("""
@@ -67,7 +67,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 	}
 
 	@Test
-	void requiresSignInAndRejectsInvalidOrAmbiguousFilters() throws Exception {
+	void rejectsUnauthorizedAndInvalidFilters() throws Exception {
 		assertThat(api.get("/api/links?status=expired", "").statusCode()).isEqualTo(401);
 		for (String status : List.of("", "unknown", "active&status=expired")) {
 			var response = api.get("/api/links?status=" + status, cookie);
@@ -79,7 +79,7 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 
 	@Test
 	@Transactional
-	void includesExactlySevenDaysButExcludesTheInstantOfExpiry(@Autowired ShortLinkRepository repository) {
+	void checksBothExpiryBoundaries(@Autowired ShortLinkRepository repository) {
 		startDaylightSavingInThreeDays();
 		// The view and filter share the exact statement time.
 		jdbc.sql("""
@@ -94,11 +94,11 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 				) AS deadlines(code, remaining)
 				""").update();
 
-		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.ACTIVE, null, 20))
+		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.ACTIVE, null, 20).links())
 				.extracting(link -> link.code().value()).containsExactly("week", "later");
-		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRING_SOON, null, 20))
+		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRING_SOON, null, 20).links())
 				.extracting(link -> link.code().value()).containsExactly("week");
-		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRED, null, 20))
+		assertThat(repository.findRecentLinks(ownerId, LinkStatusFilter.EXPIRED, null, 20).links())
 				.extracting(link -> link.code().value()).containsExactly("now");
 	}
 
@@ -124,6 +124,8 @@ class LinkStatusFilterIntegrationTest extends LinkApiTestSupport {
 		var response = api.get("/api/links" + query, session);
 		assertThat(response.statusCode()).isEqualTo(200);
 		assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
-		return json.readValue(response.body(), ShortLinkController.LinkPage.class);
+		var page = json.readValue(response.body(), ShortLinkController.LinkPage.class);
+		assertThat(page.serverTimeMillis()).isPositive();
+		return page;
 	}
 }

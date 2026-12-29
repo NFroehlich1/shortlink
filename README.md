@@ -79,12 +79,12 @@ The [API guide](docs/development.md#check-the-api) covers input limits, permissi
 
 Open **My links** to edit a private title, renew an expired link or download a QR code. Deleting a link permanently reserves its alias so an old QR code cannot point to a new destination.
 
-[Filter by expiry](docs/development.md#filter-links-by-expiry) to find links that need renewal.
-
 <details>
 <summary>View a personal link library</summary>
 
 ![My links in light mode with four expiry filters, two active links and an expired link with a Renew action](docs/images/library.png)
+
+[Expiry filters](docs/development.md#filter-links-by-expiry)
 
 </details>
 

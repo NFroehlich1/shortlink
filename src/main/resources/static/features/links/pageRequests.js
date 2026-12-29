@@ -1,7 +1,6 @@
 const intervalMillis = 60_000;
 export const APPEND = 'append';
 export const REFRESH = 'refresh';
-export const SKIPPED = 'skipped';
 
 // Only the latest request owns the list.
 export function createPageRequests(refresh, dialog, clock) {
@@ -9,6 +8,15 @@ export function createPageRequests(refresh, dialog, clock) {
   let timer;
   let due;
   let clockOffset;
+  let blockedUntil = 0;
+  let penalty = 0;
+
+  function throttle(request, response) {
+    request.throttled = true;
+    penalty = Math.min(60, penalty * 2 || 2);
+    const seconds = Number(response.headers.get('Retry-After')) || 0;
+    blockedUntil = clock.performance.now() + Math.max(seconds, penalty) * 1000;
+  }
   const drift = () => clock.Date.now() - clock.performance.now();
 
   // Sleep can pause the monotonic clock.
@@ -40,17 +48,19 @@ export function createPageRequests(refresh, dialog, clock) {
     const controller = new AbortController();
     const current = () => controller === active?.controller;
     const readable = () => current() && (kind !== REFRESH || ready());
-    active = { kind, controller, current, readable };
+    active = { kind, controller, current, readable, throttled: clock.performance.now() < blockedUntil };
     return active;
   }
 
   function finish(request, outcome) {
     active = null;
-    if (outcome === SKIPPED) return resume();
-    if (request.kind !== APPEND || outcome !== 'complete') due = clock.performance.now() + intervalMillis;
+    if (!outcome) return resume();
+    if (outcome === 'complete') penalty = 0;
+    if (request.kind !== APPEND) due = clock.performance.now() + intervalMillis;
     clockOffset = drift();
     window.addEventListener('focus', checkClock);
-    timer = clock.setTimeout(resume, Math.max(0, due - clock.performance.now()));
+    const next = Math.max(due, blockedUntil);
+    timer = clock.setTimeout(resume, Math.max(0, next - clock.performance.now()));
   }
 
   function pauseForEdit() {
@@ -59,5 +69,5 @@ export function createPageRequests(refresh, dialog, clock) {
     dialog.addEventListener('close', resume);
   }
 
-  return { begin, finish, cancel, pauseForEdit };
+  return { begin, finish, cancel, pauseForEdit, throttle };
 }
