@@ -161,18 +161,17 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 ### Filter links by expiry
 
-`GET /api/links` accepts one `status` value.
+`GET /api/links` accepts one `status`.
 
-- `all` (default) includes all your undeleted links.
+- `all` (default) lists your undeleted links.
 - `active` includes permanent and unexpired links.
-- `expiring-soon` means more than zero and at most 168 hours left.
-- `expired` includes the exact deadline.
+- `expiring-soon` means 0 < hours left ≤ 168.
+- `expired` includes the deadline.
 
-Keep `status` when passing `next` as `before`. Deploy the API first for filters and database time (`serverTimeMillis`, Unix ms).
+Pass `next` as `before` with the same `status`. Deploy the API first (`serverTimeMillis`, Unix ms).
+Refresh is automatic each minute while focused. It pauses during edits and beyond page three. Reselect to refresh.
 
-Checks run every minute unless editing. Beyond three pages reselect the filter to refresh.
-
-[Metrics](#local-health-and-metrics) expose `shortlink.list` by filter and HTTP counts by error code. Ten 429s in five minutes trigger the `http_429` log and configured webhook.
+Monitor `shortlink.list` by filter and HTTP errors by code. [Alerts](#security-alerts) cover throttling.
 
 PostgreSQL 17.12, 100k links, first page, three warm `expiring-soon` runs (median). Permanent links, parallel scan 3.244 ms vs V11 expiry index 0.020 ms. All expired 0.031 ms, due in an hour 0.019 ms (creation index). V11 may block writes.
 

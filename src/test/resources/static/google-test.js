@@ -101,7 +101,6 @@ async function testFilterClock() {
   document.body.append(library);
   const find = selector => library.querySelector(selector);
   const more = find('#more');
-  const notice = find('#library-message');
   const rows = find('#links').children;
   let now = 0;
   let wall = 0;
@@ -116,11 +115,10 @@ async function testFilterClock() {
     clearTimeout(run) { timers.delete(run); }
   };
   let server = Date.UTC(2020, 0, 1);
-  const link = code => ({ code, targetUrl: 'https://example.org/', createdAt: new Date(server),
-    expiresAt: new Date(server + 120_000) });
-  const batch = prefix => Array.from({ length: 20 }, (_, i) => link(prefix + i));
-  let first = [];
-  let second = [link('last')];
+  const deadline = ms => new Date(server + now + ms);
+  const link = code => ({ code, targetUrl: 'https://example.org/', createdAt: new Date(server), expiresAt: deadline(120_000) });
+  const batch = count => Array.from({ length: count }, (_, i) => link('code' + i));
+  let data = [];
   let interrupt;
   const unavailable = new Response(null, { status: 503 });
   let failure;
@@ -130,35 +128,51 @@ async function testFilterClock() {
     if (interrupt) return interrupt(signal);
     if (before) now += 61_000;
     if (failure && before) return failure;
-    let links = first;
-    if (before) links = { b19: batch('c'), c19: [link('last')] }[before] ?? second;
-    const next = links.length === 20 ? links.at(-1).code : null;
+    const start = data.findIndex(item => item.code === before) + 1;
+    const links = data.slice(start, start + 20);
+    const next = start + 20 < data.length ? links.at(-1).code : null;
     return Response.json({ links, next, serverTimeMillis: server + now });
   }
-  const dialog = document.createElement('dialog');
+  const dialog = $('#manage');
   const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
-  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
+  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read });
+  async function select(status) {
+    find('[value=' + status + ']').click();
+    await until(() => !more.disabled, library);
+  }
   try {
-    find('[value=expiring-soon]').click();
-    await until(() => notice.dataset.state === 'empty', library);
-    const [refresh] = timers.keys();
-    first = batch('code');
-    await refresh();
-    check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
+    let refresh;
+    for (const status of ['expiring-soon', 'active']) {
+      data = [];
+      await select(status);
+      [refresh] = timers.keys();
+      data = batch(20);
+      await refresh();
+      check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
+      find('.copy').focus();
+      const expire = [...timers.keys()].find(callback => callback !== refresh);
+      now += timers.get(expire);
+      expire();
+      check(!rows.length && document.activeElement.value === status, status + ' expiry and focus');
+    }
+    data = batch(21);
+    await select('all');
     find('.delete').click();
     await more.onclick();
     check(timers.get(refresh) === 0 && rows.length === 20, 'overdue after deletion');
-    first = batch('new');
+    data = batch(21);
+    data[0].code = 'new0';
+    data[0].expiresAt = deadline(30_000);
     failure = unavailable;
     find('.copy').focus();
     await refresh();
-    check(timers.get(refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
+    check(timers.get(refresh) === 60_000 && find('#library-message').dataset.state === 'error', 'backoff');
     check(find('.expiry:focus') && find('.copy').disabled && find('.qr').disabled && !find('a[href]'), 'expired');
     failure = null;
     await more.onclick();
     check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
     dialog.open = true;
-    second = batch('b');
+    data.push(...batch(61).slice(21));
     await refresh();
     check(rows.length === 21, 'pause editing');
     dialog.open = false;
@@ -168,7 +182,7 @@ async function testFilterClock() {
     find('.rename').focus();
     await refresh();
     check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'row focus');
-    first[0].title = 'Edited';
+    data[0].title = 'Edited';
     const utc = ms => new Date(server + ms).toUTCString();
     const headers = { Date: utc(0), 'Retry-After': utc(8_000) };
     failure = new Response(null, { status: 429, headers });
@@ -192,11 +206,19 @@ async function testFilterClock() {
     reads = 0;
     await refresh();
     check(rows.length === 60 && reads === 3 && more.textContent === 'Try again', 'failed fourth page');
+    data[60] = link('last');
     await more.onclick();
-    check(rows.length === 61 && notice.textContent.includes('paused'), 'bounded refresh');
-    first[0].expiresAt = new Date(server + now + 30_000);
-    find('[value=all]').click();
-    await until(() => !more.disabled, library);
+    check(rows.length === 61 && find('#library-message').textContent.includes('paused'), 'bounded refresh');
+    const watcher = [...timers.keys()].find(callback => timers.get(callback) === 60_000);
+    reads = 0;
+    await watcher();
+    check(!reads, 'no deep polling');
+    server += 120_000;
+    wall += 120_000;
+    await watcher();
+    check(reads === 1 && rows.length === 61 && rows[60].matches('.expired'), 'sleep without focus event');
+    data[0].expiresAt = deadline(30_000);
+    await select('all');
     async function wake() {
       wall += 31_000;
       window.dispatchEvent(new Event('focus'));
@@ -210,7 +232,7 @@ async function testFilterClock() {
     server -= 2_000;
     await refresh();
     check(find('.copy').disabled, 'late response');
-    first[0].expiresAt = new Date(server + now + 30_000);
+    data[0].expiresAt = deadline(30_000);
     await refresh();
     check(!find('.copy').disabled, 'renewal');
     failure = unavailable;
@@ -505,7 +527,7 @@ async function testExpiryEditAndTitleRemoval(created) {
   $('#confirm').click();
   await until(() => !$('#manage').open);
   await until(() => $('#library-message').dataset.state === 'empty');
-  check(!$('#links').children.length, 'removing expiry moves the link out of expiring soon');
+  check(!$('#links').children.length, 'permanent link leaves expiring soon');
   check(document.activeElement.value === 'expiring-soon', 'restore filter focus after expiry edit');
   $('#link-status [value=all]').click();
   await until(() => $('#links').children.length === 20);
