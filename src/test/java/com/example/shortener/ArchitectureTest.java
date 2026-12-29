@@ -42,9 +42,20 @@ class ArchitectureTest {
 
 	@Test
 	void onlyTheServiceUsesTheRepository() {
-		// Nested classes, including javac's enum switch table, belong to the repository itself.
-		assertThat(edges).filteredOn(e -> e.to.equals(REPOSITORY) && !e.from.startsWith(REPOSITORY + "$"))
-				.extracting(Edge::from).containsOnly(LINK + "ShortLinkService");
+		assertThat(edges).filteredOn(e -> e.to.equals(REPOSITORY))
+				.extracting(Edge::from).filteredOn(name -> !isGeneratedRepositoryHelper(name))
+				.containsOnly(LINK + "ShortLinkService");
+	}
+
+	// javac may generate a synthetic switch table. A handwritten nested class still counts.
+	private static boolean isGeneratedRepositoryHelper(String name) {
+		if (!name.startsWith(REPOSITORY + "$")) return false;
+		try {
+			var type = Class.forName(name, false, ArchitectureTest.class.getClassLoader());
+			return type.isSynthetic() && type.getNestHost().getName().equals(REPOSITORY);
+		} catch (ClassNotFoundException missing) {
+			throw new AssertionError("Cannot inspect repository dependency " + name, missing);
+		}
 	}
 
 	@Test

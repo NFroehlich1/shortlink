@@ -1,10 +1,31 @@
 import { check, until } from './browserAssertions.js';
+import { requestTimeoutMillis } from '/core/http.js';
 import { createLinkLibrary } from '/features/links/links.js';
 import { createTestClock } from './linkStateTest.js';
 
+async function checkWaitFailures() {
+  const root = document.createElement('div');
+  const timeout = await until(() => false, root, 1).catch(error => error);
+  check(timeout.message.includes('Timed out') && !document.documentElement.dataset.waiting, 'timeout cleanup');
+
+  const failure = new Error('predicate failure');
+  let checks = 0;
+  const pending = until(() => {
+    checks++;
+    if (root.hasChildNodes()) throw failure;
+    return false;
+  }, root);
+  root.append('first');
+  check(await pending.catch(error => error) === failure, 'propagate observer errors');
+  root.append('second');
+  await Promise.resolve();
+  check(checks === 2 && !document.documentElement.dataset.waiting, 'disconnect on failure');
+}
+
 export async function testFilterClock() {
+  await checkWaitFailures();
   const scenarios = [
-    checkAsymmetricDelay, checkWindowAfterClockCorrection, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
+    checkFilterTransitions, checkRequestedFilters, checkAsymmetricDelay, checkWindowAfterClockCorrection, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkAppendAfterStaleRefresh,
     checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
     checkPagingAfterFailure, checkInvalidDataAndRendering
@@ -30,7 +51,7 @@ function createClockFixture() {
   const notice = find('#library-message');
   const { clock, timers, callbacks, wait, advance } = createTestClock();
   const api = {
-    epoch: Date.UTC(2020, 0, 1), data: [], reads: 0,
+    epoch: Date.UTC(2020, 0, 1), data: [], reads: 0, requests: [],
     outboundMillis: 1_500, inboundMillis: 1_500, interrupt: null, failure: null
   };
   const ui = { library, find, more, list, rows, notice };
@@ -42,6 +63,7 @@ function createClockFixture() {
   const unavailable = new Response(null, { status: 503 });
   async function read(before, status, signal) {
     api.reads++;
+    api.requests.push({ status, before });
     if (api.interrupt) return api.interrupt(signal);
     const serverTimeMillis = api.epoch + clock.performance.now() + api.outboundMillis;
     advance(api.outboundMillis + api.inboundMillis);
@@ -85,6 +107,47 @@ function createClockFixture() {
     api, ui, time: { clock, timers, callbacks, wait, advance },
     select, showTwoPages, deadline, link, batch, unavailable, close
   };
+}
+
+// Retain the same row across clock corrections to isolate client-side membership changes.
+async function checkFilterTransitions({ api, ui, time, select, link }) {
+  api.outboundMillis = api.inboundMillis = 0;
+  const cases = [
+    { status: 'expired', visibleBefore: false, visibleAt: true },
+    { status: 'active', visibleBefore: true, visibleAt: false },
+    { status: 'expiring-soon', visibleBefore: true, visibleAt: false },
+    { status: 'all', visibleBefore: true, visibleAt: true }
+  ];
+  for (const { status, visibleBefore, visibleAt } of cases) {
+    api.data = [link('same', 0)];
+    await select(status);
+    const row = ui.rows[0];
+    check(row.hidden === !visibleAt && row.matches('.expired'), status + ' at expiry');
+    if (visibleAt) row.querySelector('.rename').focus();
+    api.epoch -= 1_000;
+    await ui.refresh();
+    check(row === ui.rows[0] && row.hidden === !visibleBefore && !row.matches('.expired'), status + ' after correction');
+    if (status === 'expired') check(document.activeElement.value === status, 'return focus to expired filter');
+    time.advance(999);
+    check(row.hidden === !visibleBefore, status + ' one millisecond before expiry');
+    time.advance(1);
+    check(row.hidden === !visibleAt && row.querySelector('.copy').disabled, status + ' at corrected deadline');
+    time.advance(1);
+    check(row.hidden === !visibleAt && row.matches('.expired'), status + ' after expiry');
+  }
+}
+
+async function checkRequestedFilters({ api, ui, select, batch }) {
+  for (const status of ['expired', 'active', 'expiring-soon', 'all']) {
+    api.requests.length = 0;
+    api.data = batch(21, status === 'expired' ? -1 : 120_000);
+    await select(status);
+    await ui.more.onclick();
+    await ui.refresh();
+    check(api.requests.every(request => request.status === status), status + ' preserved on every page');
+    const cursors = api.requests.map(request => request.before ?? 'first');
+    check(cursors.join() === 'first,code19,first,code19', status + ' initial, append and two-page refresh');
+  }
 }
 
 async function checkAsymmetricDelay({ api, time, ui, select, link }) {
@@ -395,7 +458,7 @@ async function checkTimestamps({ api, time, ui, select, link }) {
   advance(1);
   check(rows[0].hidden, 'expire on the next millisecond');
   api.interrupt = () => {
-    advance(10_000);
+    advance(requestTimeoutMillis + 1);
     return Response.json({ links: [expiring], serverTimeMillis: sample });
   };
   await select('active');

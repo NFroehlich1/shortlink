@@ -77,29 +77,36 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         return feedback.failed(kind, before, true);
       }
       const result = await pages.read(request, before, readPage);
-      if (request.current() && request.controller.signal.aborted) throw new PageReadError();
-      if (!result || !request.readable()) {
-        if (request.current()) feedback.cancelLoading();
-        return;
-      }
+      if (!request.current()) return;
+      if (request.controller.signal.aborted) throw new PageReadError();
+      if (!result || !request.readable()) return feedback.cancelLoading();
+
       stage = 'render';
-      // A rejected page must not change expiry times on the current list.
-      for (const { timestamp, start, received } of result.samples) {
-        deadlines.server.observe(timestamp, start, received);
-      }
-      if (clockOnly) feedback.clockChanged();
-      else display(result, kind);
+      applyPageResult(result, kind, clockOnly);
       outcome = COMPLETE;
     } catch (error) {
       if (!request.current()) return;
       if (!(error instanceof PageReadError)) return reportDisplayFailure(stage, error);
-      if (error.response?.status === 429) requests.throttle(request, error.response);
       outcome = FAILED;
-      if (clockOnly) feedback.clockChanged('Expiry times may be stale. Retrying…');
-      else feedback.failed(kind, before, request.throttled);
+      handleReadFailure(error, request, before, clockOnly);
     } finally {
       if (request.current()) finishLoad(request, outcome, restoreFocus);
     }
+  }
+
+  function applyPageResult(result, kind, clockOnly) {
+    // Only a fully validated set of pages can change expiry times on the current list.
+    for (const { timestamp, start, received } of result.samples) {
+      deadlines.server.observe(timestamp, start, received);
+    }
+    if (clockOnly) feedback.clockChanged();
+    else display(result, kind);
+  }
+
+  function handleReadFailure(error, request, before, clockOnly) {
+    if (error.response?.status === 429) requests.throttle(request, error.response);
+    if (clockOnly) feedback.clockChanged('Expiry times may be stale. Retrying…');
+    else feedback.failed(request.kind, before, request.throttled);
   }
 
   function finishLoad(request, outcome, restoreFocus) {
@@ -175,7 +182,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     time.title = 'Created ' + dateLabel(createdAt);
     if (expiresAt) row.dataset.expires = expiresAt;
     row.dataset.code = code;
-    records.set(row, JSON.stringify(item));
+    records.set(row, item);
     row.querySelector('.expiry span').textContent = expiresAt ? 'Expires ' + dateLabel(expiresAt) : 'No expiry';
     const button = row.querySelector('.copy');
     button.setAttribute('aria-label', 'Copy link ' + code);
@@ -249,11 +256,17 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   return { show, hide };
 }
 
+// The code already matched. Compare only the fields used by the row and its actions.
+function sameRow(previous, current) {
+  return previous.targetUrl === current.targetUrl && previous.title === current.title
+    && previous.createdAt === current.createdAt && previous.expiresAt === current.expiresAt;
+}
+
 function render(list, links, records, linkRow, focusFilter) {
   const previous = new Map(Array.from(list.children, row => [row.dataset.code, row]));
   const rows = links.map(link => {
     const row = previous.get(link.code);
-    return row && records.get(row) === JSON.stringify(link) ? row : linkRow(link);
+    return row && sameRow(records.get(row), link) ? row : linkRow(link);
   });
   if (rows.length === list.children.length && rows.every((row, i) => row === list.children[i])) return;
   const focused = list.querySelector('li:focus-within');

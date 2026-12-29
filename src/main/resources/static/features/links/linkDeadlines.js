@@ -17,8 +17,9 @@ export class ServerClock {
     this.#lastRequest = sent;
     this.#confirmed = timestamp;
     const lower = timestamp - received;
-    const upper = timestamp - sent;
-    if (lower > this.#upper || upper < this.#lower) {
+    // Unix milliseconds are truncated. The actual sample is in [timestamp, timestamp + 1).
+    const upper = timestamp + 1 - sent;
+    if (lower >= this.#upper || upper <= this.#lower) {
       // Sleep or a clock correction invalidated the previous interval.
       this.#lower = lower;
       this.#upper = upper;
@@ -30,7 +31,8 @@ export class ServerClock {
 
   estimate(now) {
     // A wall-clock jump can trigger a resync, but only the server can confirm time asleep.
-    return Math.max(this.#confirmed, now + (this.#lower + this.#upper) / 2);
+    const midpoint = (this.#lower + this.#upper) / 2;
+    return Math.max(this.#confirmed, Math.floor(now + midpoint));
   }
 }
 
@@ -54,7 +56,7 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
 
   function update(row, expired, outsideWindow = false) {
     if (row.classList.contains('expired') !== expired) setExpired(row, expired);
-    const hidden = outsideWindow || (filter.hideExpired && expired);
+    const hidden = outsideWindow || (filter.expired ? !expired : filter.hideExpired && expired);
     if (row.hidden === hidden) return false;
     if (hidden && row.matches(':focus-within')) focusFilter();
     row.hidden = hidden;
@@ -75,7 +77,7 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     let changed = false;
     for (const row of list.querySelectorAll('[data-expires]')) {
       const deadline = Date.parse(row.dataset.expires);
-      const expired = filter.expired || deadline <= now;
+      const expired = deadline <= now;
       // A backward correction can put a retained row before the start of its window.
       const entersAt = deadline - windowMillis;
       if (entersAt > now) pending.push({ row, deadline: entersAt, expired: false });

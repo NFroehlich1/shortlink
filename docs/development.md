@@ -161,7 +161,7 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 ### Filter links by expiry
 
-Run clock and paging tests with `node src/test/resources/static/linkStateTest.js`.
+The standalone clock and paging suite targets Node.js 24 with `node src/test/resources/static/linkStateTest.js`. The [Chrome dashboard test](#browser-test) runs the same suite plus the DOM scenarios. It checks each filter before, at and after expiry, including a backward server clock correction. Blocked clicks must preserve the scheduled retry after a failed time check.
 
 Deploy the API before the browser assets. `GET /api/config` returns the public origin, `linkPageSize` and `expiringSoonDays`. The same settings drive pagination, the database filter and the browser's deadline checks. The browser rejects invalid limits and offers a retry.
 
@@ -515,7 +515,7 @@ The reader test uses latches to control when each lookup returns and observes th
 
 ### Browser test
 
-Set `SHORTENER_BROWSER` to the Chrome or Chromium executable. On macOS with Google Chrome installed, run
+The browser suite targets current Chrome or Chromium and was verified in Chrome 159. Set `SHORTENER_BROWSER` to the browser executable. On macOS with Google Chrome installed, run
 
 ```sh
 SHORTENER_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ./mvnw clean verify

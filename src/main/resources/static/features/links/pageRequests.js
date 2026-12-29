@@ -166,11 +166,15 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   }
 
   function cancel() {
+    stopPageWork();
     cooldown.cancelConfirmation();
+    clock.clearTimeout(confirmationRetry);
+  }
+
+  function stopPageWork() {
     active?.controller.abort();
     active = null;
     clock.clearTimeout(timer);
-    clock.clearTimeout(confirmationRetry);
     for (const listener of [checkClock, checkCooldown, resume]) {
       view.removeEventListener('focus', listener);
       document.removeEventListener('visibilitychange', listener);
@@ -196,7 +200,10 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   }
 
   function begin(kind) {
-    cancel();
+    // A blocked attempt may replace the page, but the same cooldown and its probe still apply.
+    const throttled = cooldown.remaining() > 0;
+    if (throttled) stopPageWork();
+    else cancel();
     const controller = new AbortController();
     function pageSignal() {
       clock.clearTimeout(timer);
@@ -205,7 +212,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     }
     const current = () => controller === active?.controller;
     const readable = () => current() && !controller.signal.aborted && (kind !== REFRESH || ready());
-    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled: cooldown.remaining() > 0 };
+    active = { kind, controller, pageSignal, current, readable, started: drift(), throttled };
     return active;
   }
 

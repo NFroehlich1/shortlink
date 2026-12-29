@@ -1,4 +1,5 @@
 const root = typeof window === 'undefined' ? '../../../main/resources/static/' : '/';
+const { requestTimeoutMillis } = await import(root + 'core/http.js');
 const { PageReadError } = await import(root + 'features/links/linkApi.js');
 const { createPageFeedback } = await import(root + 'features/links/pageFeedback.js');
 const { ServerClock } = await import(root + 'features/links/linkDeadlines.js');
@@ -21,6 +22,13 @@ function testServerClock() {
   check(server.estimate(12_600) === 90_400, 'ignore late response');
   server.observe(40_000, 12_600, 12_800);
   check(server.estimate(12_800) === 40_100, 'allow clock correction');
+
+  const fractional = new ServerClock();
+  fractional.observe(1_000, 0, 0.25);
+  fractional.observe(1_001, 0.5, 0.75);
+  check(fractional.estimate(1.5) === 1_002, 'intersect the full millisecond intervals');
+  fractional.observe(999, 1.5, 1.5);
+  check(fractional.estimate(1.5) === 999, 'a disjoint interval corrects the clock');
 }
 
 async function testUniqueRows() {
@@ -142,7 +150,7 @@ async function testCooldownConfirmation() {
   await cooldown.confirm(confirmed);
   await cooldown.confirm(confirmed);
   check(attempts === 1 && cooldown.remaining() > 0, 'failed confirmation limits repeat checks');
-  advance(10_000);
+  advance(requestTimeoutMillis);
   await cooldown.confirm(confirmed);
   check(confirmations === 1 && cooldown.remaining() <= 0, 'retry confirmation without a second clock jump');
 }
@@ -181,7 +189,7 @@ async function testRequests() {
   const requests = createPageRequests(() => reads++, dialog, clock, view, () => readTime());
   const expired = requests.begin(APPEND);
   expired.pageSignal();
-  advance(10_000);
+  advance(requestTimeoutMillis);
   check(expired.current() && !expired.readable(), 'timeout keeps ownership but rejects late data');
   const superseded = requests.begin(REFRESH);
   const pending = superseded.pageSignal();
@@ -245,11 +253,18 @@ async function testRequests() {
   await view.dispatch('focus');
   let retries = 0;
   readTime = async () => { retries++; return NaN; };
-  advance(10_000);
+  for (const kind of [APPEND, INITIAL, REFRESH]) {
+    const click = requests.begin(kind);
+    check(click.throttled, 'blocked while confirmation retry is pending');
+    requests.finish(click, BLOCKED);
+  }
+  advance(requestTimeoutMillis - 1);
+  check(!retries, 'blocked actions cannot advance the retry');
+  advance(1);
   await Promise.resolve();
   await Promise.resolve();
   check(retries === 1, 'one automatic confirmation retry without focus');
-  advance(289_999);
+  advance(300_000 - requestTimeoutMillis - 1);
   check(reads === 4 && retries === 1, 'failed confirmation keeps the monotonic deadline');
   let resolveTime;
   const late = new Promise(resolve => { resolveTime = resolve; });
