@@ -114,6 +114,23 @@ async function testServerClock() {
 
 async function testFilterClock() {
   const { createLinkLibrary } = await import('/features/links/links.js');
+  for (const scenario of [
+    'checkAsymmetricDelay', 'checkFilteredDeadlines', 'checkDeletionAndRetry',
+    'checkFocusDuringEdits', 'checkRetryAfter', 'checkSlowPagesAndSleep',
+    'checkClockCorrectionAndRenewal', 'checkPagingAfterFailure', 'checkExtremeRetryDelay',
+    'checkInvalidDataAndRendering'
+  ]) {
+    page.dataset.stage = scenario;
+    const fixture = createClockFixture(createLinkLibrary);
+    try {
+      await fixture[scenario]();
+    } finally {
+      fixture.close();
+    }
+  }
+}
+
+function createClockFixture(createLinkLibrary) {
   const library = $('#library').cloneNode(true);
   document.body.append(library);
   const find = selector => library.querySelector(selector);
@@ -173,11 +190,19 @@ async function testFilterClock() {
   const dialog = document.createElement('dialog');
   const actions = { open: (action, item, callbacks) => callbacks.onRemoved('Deleted') };
   const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
+  let refresh;
   async function select(status) {
     find('[value=' + status + ']').click();
     await until(() => !more.disabled, library);
+    refresh = [...timers.keys()].find(run => [60_000, 300_000].includes(wait(run)));
   }
-  let refresh;
+
+  async function showTwoPages(count) {
+    data = batch(count);
+    data[0].expiresAt = deadline(-1);
+    await select('all');
+    await more.onclick();
+  }
 
   async function checkAsymmetricDelay() {
     outboundMillis = 6_000;
@@ -186,12 +211,10 @@ async function testFilterClock() {
     await select('all');
     check(find('.copy').disabled, 'first estimate is ahead after a slow outbound request');
     outboundMillis = inboundMillis = 100;
-    const [refresh] = timers.keys();
     await refresh();
     check(!find('.copy').disabled && find('a[href]'), 'accurate sample restores a still-active link');
     advance(1_800);
     check(find('.copy').disabled, 'corrected deadline still expires');
-    outboundMillis = inboundMillis = 1_500;
   }
 
   async function checkFilteredDeadlines() {
@@ -199,7 +222,6 @@ async function testFilterClock() {
       data = status === 'active' ? [link('short', 2_000)] : [];
       await select(status);
       check(!find('li:not([hidden])') && !find('a[href]'), status + ' is empty on arrival');
-      [refresh] = timers.keys();
       data = batch(20, 10_000);
       await refresh();
       check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
@@ -229,6 +251,7 @@ async function testFilterClock() {
   }
 
   async function checkFocusDuringEdits() {
+    await showTwoPages(21);
     dialog.open = true;
     data.push(...batch(81).slice(21));
     await refresh();
@@ -243,8 +266,10 @@ async function testFilterClock() {
   }
 
   async function checkRetryAfter() {
+    await showTwoPages(81);
+    find('.rename').focus();
     data[0].title = 'Edited';
-    advance(55_000);
+    advance(52_000);
     const utc = ms => new Date(server + ms).toUTCString();
     const headers = { Date: utc(0), 'Retry-After': utc(8_000) };
     failure = new Response(null, { status: 429, headers });
@@ -264,6 +289,7 @@ async function testFilterClock() {
   }
 
   async function checkSlowPagesAndSleep() {
+    await showTwoPages(81);
     await more.onclick();
     failure = unavailable;
     await more.onclick();
@@ -339,12 +365,22 @@ async function testFilterClock() {
     failure = unavailable;
     await more.onclick();
     check(wait(refresh) === 60_000, 'overdue append waits a full interval on failure');
+    for (const remaining of [47_000, 34_000]) {
+      advance(10_000);
+      await more.onclick();
+      check(wait(refresh) === remaining, 'retry does not postpone refresh');
+    }
+    data[0].title = 'From refresh';
+    advance(wait(refresh));
+    await until(() => timers.has(refresh), library);
+    check(rows[0].textContent.includes('From refresh'), 'refresh survives repeated failed appends');
     failure = null;
     await more.onclick();
     check(rows.length === 21, 'original cursor still works');
   }
 
   async function checkExtremeRetryDelay() {
+    data = batch(20);
     interrupt = () => new Response(null, { status: 429, headers: { 'Retry-After': '999999999' } });
     await select('all');
     interrupt = null;
@@ -355,7 +391,7 @@ async function testFilterClock() {
   }
 
   async function checkInvalidDataAndRendering() {
-    failure = null;
+    data = batch(20);
     interrupt = () => { throw new Error('private application state'); };
     await select('all');
     check(more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.', 'unexpected error');
@@ -369,22 +405,15 @@ async function testFilterClock() {
     check(more.hidden && !timers.size && notice.textContent === 'Cannot display links. Reload the page.', 'render failure');
   }
 
-  try {
-    await checkAsymmetricDelay();
-    await checkFilteredDeadlines();
-    await checkDeletionAndRetry();
-    await checkFocusDuringEdits();
-    await checkRetryAfter();
-    await checkSlowPagesAndSleep();
-    await checkClockCorrectionAndRenewal();
-    await checkPagingAfterFailure();
-    await checkExtremeRetryDelay();
-    await checkInvalidDataAndRendering();
-  } finally {
+  function close() {
     delete list.replaceChildren;
     view.hide();
     library.remove();
   }
+
+  return { checkAsymmetricDelay, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
+    checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkPagingAfterFailure,
+    checkExtremeRetryDelay, checkInvalidDataAndRendering, close };
 }
 
 async function testDashboard() {

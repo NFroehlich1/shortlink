@@ -73,10 +73,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     let outcome;
     try {
       if (request.throttled) throw new PageReadError();
-      if (clockOnly) {
-        await readPage('', request);
-        if (request.current()) showClockStatus();
-      } else {
+      if (clockOnly) await syncClock(request);
+      else {
         const result = await pages.read(request, before, readPage);
         if (!result || !request.readable()) return;
         display(result, kind);
@@ -89,15 +87,22 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (clockOnly) showClockStatus('Expiry times may be stale. Retrying…');
       else reportReadFailure(kind, before, request.throttled);
     } finally {
-      if (request.current()) {
-        deadlines.refresh();
-        requests.finish(request, outcome, pages.paused);
-        more.disabled = false;
-        if (restoreFocus && document.activeElement === document.body) {
-          if (more.hidden) focusFilter();
-          else more.focus();
-        }
-      }
+      if (request.current()) finishLoad(request, outcome, restoreFocus);
+    }
+  }
+
+  async function syncClock(request) {
+    await readPage('', request);
+    if (request.current()) showClockStatus();
+  }
+
+  function finishLoad(request, outcome, restoreFocus) {
+    deadlines.refresh();
+    requests.finish(request, outcome, pages.paused);
+    more.disabled = false;
+    if (restoreFocus && document.activeElement === document.body) {
+      if (more.hidden) focusFilter();
+      else more.focus();
     }
   }
 

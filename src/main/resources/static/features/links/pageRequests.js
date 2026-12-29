@@ -49,7 +49,8 @@ export class LinkPages {
 export function createPageRequests(refresh, dialog, clock) {
   let active;
   let timer;
-  let due;
+  let refreshDue;
+  let retryDue;
   let clockOffset;
   let blockedUntil = 0;
   let penalty = 0;
@@ -122,12 +123,19 @@ export function createPageRequests(refresh, dialog, clock) {
     active = null;
     if (!outcome || (outcome === 'complete' && slept(request.started))) return resume();
     if (outcome === 'complete') penalty = 0;
-    const liveAppend = request.kind === APPEND && !paused && outcome === 'complete';
-    if (!liveAppend) due = now() + intervalMillis;
+    if (request.kind !== APPEND) {
+      refreshDue = now() + intervalMillis;
+      retryDue = undefined;
+    } else if (outcome === 'failed') {
+      // Start one recovery window. Further clicks cannot move its deadline.
+      retryDue ??= now() + intervalMillis;
+    } else {
+      retryDue = undefined;
+    }
     clockOffset = drift();
     window.addEventListener('focus', checkClock);
     if (paused && outcome === 'complete') watchClock();
-    else schedule(Math.max(due, blockedUntil));
+    else schedule(Math.max(retryDue ?? refreshDue, blockedUntil));
   }
 
   function pauseForEdit() {
