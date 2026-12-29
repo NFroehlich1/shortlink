@@ -170,11 +170,11 @@ The editor checks availability after a pause in typing. A unique index enforces 
 
 Keep `status` when passing `next` as `before`. Deploy the API first for filters and database time (`serverTimeMillis`, Unix ms).
 
-Focused tabs recheck up to three pages per minute outside edits. Reselect a filter to refresh longer lists.
+Checks run every minute unless editing. Beyond three pages reselect the filter to refresh.
 
 [Metrics](#local-health-and-metrics) expose `shortlink.list` by filter and HTTP counts by error code. Ten 429s in five minutes trigger the `http_429` log and configured webhook.
 
-PostgreSQL 17.12, 100,000 links, median of three warm first-page `expiring-soon` plans. Permanent links went from parallel scan (3.244 ms) to V11 expiry index (0.020 ms). All expired took 0.031 ms, all due in an hour 0.019 ms (creation index). V11 may block writes.
+PostgreSQL 17.12, 100k links, first page, three warm `expiring-soon` runs (median). Permanent links, parallel scan 3.244 ms vs V11 expiry index 0.020 ms. All expired 0.031 ms, due in an hour 0.019 ms (creation index). V11 may block writes.
 
 ### Expiry, deletion and QR codes
 

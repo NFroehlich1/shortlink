@@ -55,7 +55,7 @@ async function testLinkLibrary() {
 async function testStatusFilters() {
   page.dataset.stage = 'link status filters';
   const filters = $('#link-status');
-  const select = value => filters.querySelector('[value="' + value + '"]');
+  const select = value => filters.querySelector('[value=' + value + ']');
   const more = $('#more');
   const notice = $('#library-message');
   const rows = $('#links').children;
@@ -108,7 +108,7 @@ async function testFilterClock() {
   const timers = new Map();
   const clock = {
     performance: { now: () => now },
-    Date: { now: () => wall },
+    Date: { now: () => now + wall },
     setTimeout(run, delay) {
       timers.set(run, delay);
       return run;
@@ -122,6 +122,7 @@ async function testFilterClock() {
   let first = [];
   let second = [link('last')];
   let interrupt;
+  const unavailable = new Response(null, { status: 503 });
   let failure;
   let reads = 0;
   async function read(before, status, signal) {
@@ -130,8 +131,7 @@ async function testFilterClock() {
     if (before) now += 61_000;
     if (failure && before) return failure;
     let links = first;
-    if (before) links = before === 'b19' ? batch('c') : second;
-    if (before === 'c19') links = [link('last')];
+    if (before) links = { b19: batch('c'), c19: [link('last')] }[before] ?? second;
     const next = links.length === 20 ? links.at(-1).code : null;
     return Response.json({ links, next, serverTimeMillis: server + now });
   }
@@ -149,7 +149,7 @@ async function testFilterClock() {
     await more.onclick();
     check(timers.get(refresh) === 0 && rows.length === 20, 'overdue after deletion');
     first = batch('new');
-    failure = new Response(null, { status: 503 });
+    failure = unavailable;
     find('.copy').focus();
     await refresh();
     check(timers.get(refresh) === 60_000 && notice.dataset.state === 'error', 'backoff');
@@ -167,22 +167,31 @@ async function testFilterClock() {
     const row = rows[0];
     find('.rename').focus();
     await refresh();
-    check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'retain expired row');
+    check(row === rows[0] && row.matches('.expired') && find('.rename:focus'), 'row focus');
     first[0].title = 'Edited';
-    failure = new Response(null, { status: 429, headers: { 'Retry-After': new Date(wall + 8_000).toUTCString() } });
+    const utc = ms => new Date(server + ms).toUTCString();
+    const headers = { Date: utc(0), 'Retry-After': utc(8_000) };
+    failure = new Response(null, { status: 429, headers });
     interrupt = async signal => {
       interrupt = null;
       await more.onclick();
       check(signal.aborted, 'append supersedes refresh');
     };
     await refresh();
-    const prior = reads;
+    reads = 0;
     await more.onclick();
-    check(reads === prior && rows.length === 40 && timers.get(refresh) === 8_000, 'honor Retry-After');
+    check(!reads && rows.length === 40 && timers.get(refresh) === 8_000, 'honor Retry-After');
     failure = null;
     now += timers.get(refresh);
     await refresh();
-    check(rows.length === 60 && reads === prior + 3 && find('.rename:focus'), 'retry depth');
+    check(reads === 2 && find('.rename:focus'), 'displayed depth');
+    await more.onclick();
+    failure = unavailable;
+    await more.onclick();
+    failure = null;
+    reads = 0;
+    await refresh();
+    check(rows.length === 60 && reads === 3 && more.textContent === 'Try again', 'failed fourth page');
     await more.onclick();
     check(rows.length === 61 && notice.textContent.includes('paused'), 'bounded refresh');
     first[0].expiresAt = new Date(server + now + 30_000);
@@ -194,17 +203,17 @@ async function testFilterClock() {
       await until(() => timers.has(refresh), library);
     }
     await wake();
-    check(timers.size === 2 && !find('.copy').disabled, 'expiry and refresh after jump');
+    check(timers.size === 2 && !find('.copy').disabled, 'clock jump');
     server += 31_000;
     await wake();
     check(timers.size === 1 && find('.copy').disabled, 'sleep');
     server -= 2_000;
     await refresh();
-    check(find('.copy').disabled, 'delayed page cannot reactivate an expired link');
+    check(find('.copy').disabled, 'late response');
     first[0].expiresAt = new Date(server + now + 30_000);
     await refresh();
     check(!find('.copy').disabled, 'renewal');
-    failure = new Response(null, { status: 503 });
+    failure = unavailable;
     await more.onclick();
     check(!more.hidden && find('.copy').disabled, 'expiry during failed append');
   } finally {

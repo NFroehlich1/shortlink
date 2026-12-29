@@ -11,7 +11,9 @@ export function createPageRequests(refresh, dialog, clock) {
   let clockOffset;
   let blockedUntil = 0;
   let penalty = 0;
-  const drift = () => clock.Date.now() - clock.performance.now();
+  const now = () => clock.performance.now();
+  const drift = () => clock.Date.now() - now();
+  const slept = start => Math.abs(drift() - start) > 1_000;
   const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
 
   function throttle(request, response) {
@@ -20,12 +22,11 @@ export function createPageRequests(refresh, dialog, clock) {
     const retry = response.headers.get('Retry-After');
     const start = Date.parse(response.headers.get('Date')) || clock.Date.now();
     const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - start;
-    blockedUntil = clock.performance.now() + Math.max(penalty * 1000, Number.isFinite(delay) ? delay : 0);
+    blockedUntil = now() + Math.max(penalty * 1000, Number.isFinite(delay) ? delay : 0);
   }
 
-  // Sleep can pause the monotonic clock.
   function checkClock() {
-    if (Math.abs(drift() - clockOffset) > 1_000) resume();
+    if (slept(clockOffset)) resume();
   }
 
   function cancel() {
@@ -40,12 +41,12 @@ export function createPageRequests(refresh, dialog, clock) {
 
   function schedule(deadline) {
     clock.clearTimeout(timer);
-    const delay = Math.max(0, deadline - clock.performance.now());
+    const delay = Math.max(0, deadline - now());
     timer = clock.setTimeout(resume, Math.min(delay, 2_147_483_647));
   }
 
   function resume() {
-    if (clock.performance.now() < blockedUntil) return schedule(blockedUntil);
+    if (now() < blockedUntil) return schedule(blockedUntil);
     if (ready()) return refresh();
     window.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);
@@ -57,15 +58,15 @@ export function createPageRequests(refresh, dialog, clock) {
     const controller = new AbortController();
     const current = () => controller === active?.controller;
     const readable = () => current() && (kind !== REFRESH || ready());
-    active = { kind, controller, current, readable, throttled: clock.performance.now() < blockedUntil };
+    active = { kind, controller, current, readable, started: drift(), throttled: now() < blockedUntil };
     return active;
   }
 
   function finish(request, outcome, depth) {
     active = null;
-    if (!outcome) return resume();
+    if (!outcome || slept(request.started)) return resume();
     if (outcome === 'complete') penalty = 0;
-    if (request.kind !== APPEND) due = clock.performance.now() + intervalMillis;
+    if (request.kind !== APPEND) due = now() + intervalMillis;
     clockOffset = drift();
     window.addEventListener('focus', checkClock);
     if (depth <= livePages || outcome === 'failed') schedule(Math.max(due, blockedUntil));

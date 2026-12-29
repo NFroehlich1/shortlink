@@ -15,19 +15,17 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const list = library.querySelector('#links');
   const more = library.querySelector('#more');
   const notice = library.querySelector('#library-message');
-  const dialog = adapters.dialog ?? document.querySelector('#manage');
   const expiryTimer = createExpiryTimer(refreshExpiries, clock);
-  const requests = createPageRequests(() => load(REFRESH), dialog, clock);
+  const requests = createPageRequests(() => load(REFRESH), adapters.dialog ?? document.querySelector('#manage'), clock);
   const records = new WeakMap();
   let serverOffset = -Infinity;
   let status = 'all';
-  let requestedPages = 1;
+  let shownPages;
+  let retryAppend;
 
   library.querySelector('#new-link').onclick = onNewLink;
 
-  for (const button of filters) {
-    button.onclick = () => selectStatus(button.value);
-  }
+  for (const button of filters) button.onclick = () => selectStatus(button.value);
 
   function show() {
     library.hidden = false;
@@ -41,7 +39,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function listMessage() {
-    if (requestedPages > livePages) return 'Updates paused. Select a filter to refresh.';
+    if (shownPages > livePages) return 'Updates paused. Select a filter to refresh.';
     if (list.children.length) return '';
     return status === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
@@ -59,14 +57,15 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     expiryTimer.stop();
     list.replaceChildren();
     more.hidden = true;
-    requestedPages = 1;
+    shownPages = 0;
+    retryAppend = false;
     return load('initial');
   }
 
   async function load(kind, before) {
     const request = requests.begin(kind);
-    const restoreFocus = more === document.activeElement;
-    const clockOnly = kind === REFRESH && requestedPages > livePages;
+    const restoreFocus = more.matches(':focus');
+    const clockOnly = kind === REFRESH && shownPages > livePages;
     if (kind !== REFRESH) {
       more.disabled = true;
       showFeedback(notice, 'Loading links…', 'loading');
@@ -81,24 +80,16 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       }
       const result = await readPages(request, before);
       if (!result || !request.readable()) return;
-      if (kind === APPEND) list.append(...result.links.map(linkRow));
-      else render(result.links);
-      showNextPage(result.next, result.depth);
-      showFeedback(notice, listMessage(), 'empty');
+      display(result, kind);
       outcome = 'complete';
     } catch {
       if (!request.current()) return;
       outcome = 'failed';
-      if (clockOnly) return;
-      const message = request.throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.';
-      showFeedback(notice, message, 'error');
-      more.textContent = 'Try again';
-      more.hidden = false;
-      more.onclick = () => load(kind, before);
+      if (!clockOnly) offerRetry(kind, before, request.throttled);
     } finally {
       if (request.current()) {
         refreshExpiries();
-        requests.finish(request, outcome, requestedPages);
+        requests.finish(request, outcome, shownPages);
         more.disabled = false;
         if (restoreFocus && document.activeElement === document.body) {
           if (more.hidden) focusFilter();
@@ -108,29 +99,37 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     }
   }
 
-  // Retain the requested depth on retry.
-  function showNextPage(next, depth) {
-    requestedPages = depth;
-    if (!next && document.activeElement === more) focusFilter();
-    more.hidden = !next;
-    more.textContent = 'Load more';
-    more.onclick = next && (() => {
-      requestedPages = depth + 1;
-      return load(APPEND, next);
-    });
+  function offerRetry(kind, before, throttled) {
+    if (kind === APPEND) retryAppend = true;
+    showFeedback(notice, throttled ? 'Too many requests. Try later.' : 'Couldn’t load your links.', 'error');
+    more.textContent = 'Try again';
+    more.hidden = false;
+    more.onclick = () => load(kind, before);
   }
 
-  // Keep the visible cursor until all pages arrive.
+  function display({ links, next, pages }, kind) {
+    if (kind === APPEND) list.append(...links.map(linkRow));
+    else render(links);
+    shownPages = pages;
+    if (retryAppend && kind === REFRESH && next) return offerRetry(APPEND, next);
+    retryAppend = false;
+    showFeedback(notice, listMessage(), 'empty');
+    if (!next && more.matches(':focus')) focusFilter();
+    more.hidden = !next;
+    more.textContent = 'Load more';
+    more.onclick = next && (() => load(APPEND, next));
+  }
+
   async function readPages(request, before) {
     const links = [];
-    let depth = before ? requestedPages : 1;
+    let pages = before ? shownPages + 1 : 1;
     while (request.readable()) {
       const page = await readPage(before, request);
       if (!page || !request.readable()) return;
       links.push(...page.links);
-      if (!page.next || depth === requestedPages) return { links, next: page.next, depth };
+      if (!page.next || pages >= shownPages) return { links, next: page.next, pages };
       before = page.next;
-      depth++;
+      pages++;
     }
   }
 
@@ -249,7 +248,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function refreshExpiries() {
-    // Only the server changes filter membership.
     let next = Infinity;
     const now = serverOffset + clock.performance.now();
     for (const row of list.querySelectorAll('[data-expires]')) {

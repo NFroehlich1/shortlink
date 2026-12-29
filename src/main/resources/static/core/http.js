@@ -7,8 +7,8 @@ export function request(path, options = {}) {
     redirect: 'error',
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
-    ...options,
-    signal: options.signal ?? AbortSignal.timeout(requestTimeoutMillis)
+    signal: AbortSignal.timeout(requestTimeoutMillis),
+    ...options
   });
 }
 
