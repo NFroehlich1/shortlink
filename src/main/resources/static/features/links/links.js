@@ -209,11 +209,12 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function openAction(action, item, row) {
+    const originalPages = pages;
     if (requests.pauseForEdit()) feedback.cancelLoading();
     actions.open(action, item, {
       renewing: row.classList.contains('expired'),
       onRemoved(message) {
-        if (!pages) return;
+        if (pages !== originalPages) return;
         row.remove();
         pages.remove(item.code);
         onDeleted(item.code);
@@ -222,7 +223,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         if (!deadlines.hasVisibleLinks() && !more.hidden) more.click();
       },
       onUpdated(response) {
-        if (!pages) return;
+        if (pages !== originalPages) return;
         const updated = validateListItem(response);
         const expiryEdit = action === 'expiry';
         const message = expiryEdit ? expiryConfirmation(updated) : titleConfirmation(updated);
@@ -231,15 +232,20 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         const changedMembership = !expiryEdit && filter.value !== 'all' && updated.expiresAt !== item.expiresAt;
         const reloadExpiry = expiryEdit && (row.hidden || !row.isConnected || filter.reloadAfterExpiryEdit);
         if (changedMembership || reloadExpiry) {
-          queueMicrotask(focusFilter);
           feedback.prepareReload(message);
-          return reloadFilter();
+          const reload = reloadFilter();
+          const reloadedPages = pages;
+          queueMicrotask(() => {
+            if (pages === reloadedPages) focusFilter();
+          });
+          return reload;
         }
         feedback.show(message, 'success');
         const replacement = linkRow(updated);
         row.replaceWith(replacement);
         deadlines.refresh();
         queueMicrotask(() => {
+          if (pages !== originalPages) return;
           if (!replacement.isConnected || replacement.hidden) focusFilter();
           else replacement.querySelector(action === 'title' ? '.rename' : '.expiry').focus();
         });

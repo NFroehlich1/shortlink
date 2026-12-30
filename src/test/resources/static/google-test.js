@@ -58,13 +58,14 @@ async function testOriginRetry() {
   // A separate module instance starts with an empty origin cache.
   const api = await import('/features/links/linkApi.js?cold');
   const calls = [];
-  window.fetch = async path => {
+  window.fetch = async (path, options) => {
+    if (path !== '/api/config' && path !== '/api/links') return realFetch(path, options);
     calls.push(path);
     if (calls.length === 1) return new Response(null, { status: 503 });
     if (calls.length === 2) return new Response(null, { status: 429, headers: { 'Retry-After': '90' } });
     if (path === '/api/config') {
       const linkPageSize = calls.length === 3 ? 0 : 1;
-      return Response.json({ publicBaseUrl: 'https://example.org', linkPageSize, expiringSoonDays: 7 });
+      return Response.json({ publicBaseUrl: 'https://example.org', linkPageSize, expiringSoonDays: 3 });
     }
     return Response.json({ links: [], serverTimeMillis: Date.now() });
   };
@@ -80,6 +81,8 @@ async function testOriginRetry() {
       sentAfterConfig = calls.length === 4 && calls.at(-1) === '/api/config';
     });
     check(sentAfterConfig, 'list timing starts after configuration');
+    const { expiringSoonDays, windowMillis } = api.linkSettings();
+    check(expiringSoonDays === 3 && windowMillis === 259_200_000, 'configured three-day window in days and milliseconds');
     const link = { code: 'first', targetUrl: 'https://example.org', createdAt: new Date(), expiresAt: null };
     const read = links => api.readLinkPage(Response.json({ links, serverTimeMillis: Date.now() }), null, 'all');
     check((await read([link])).links.length === 1, 'accept configured page size');
@@ -134,8 +137,8 @@ async function testStatusFilters() {
 
   const delayed = Promise.withResolvers();
   const started = Promise.withResolvers();
+  const expectedPath = '/api/links?status=expired';
   try {
-    const expectedPath = '/api/links?status=expired';
     window.fetch = (path, options) => {
       if (path !== expectedPath) return realFetch(path, options);
       started.resolve();
@@ -154,9 +157,17 @@ async function testStatusFilters() {
 
   check($('#expiry-window').textContent.includes('next 7 days'), 'display the tested 168-hour expiry window');
   try {
-    window.fetch = async () => new Response(null, { status: 503 });
+    let failures = 0;
+    window.fetch = async (path, options) => {
+      if (path !== expectedPath) return realFetch(path, options);
+      failures++;
+      return new Response(null, { status: 503 });
+    };
     select('expired').click();
+    const settings = await fetch('/api/config');
+    check(settings.ok && (await settings.json()).linkPageSize === 20, 'unrelated request survives list outage');
     await until(() => notice.dataset.state === 'error');
+    check(failures === 1, 'only the expired list read failed');
   } finally {
     window.fetch = realFetch;
   }

@@ -77,6 +77,7 @@ export async function testFilterClock() {
     checkRefreshDuringEdit,
     checkPausedWarning,
     checkHideDuringEdit,
+    checkQueuedDeletion,
     checkLegacyClock,
     checkTimestamps,
     checkDuplicatePage,
@@ -132,7 +133,7 @@ function createClockFixture() {
   const actions = {
     open(action, item, callbacks) {
       ui.pendingEdit = callbacks;
-      if (action === 'delete') callbacks.onRemoved('Deleted');
+      if (action === 'delete' && !ui.deferDeletion) callbacks.onRemoved('Deleted');
       else dialog.open = true;
     }
   };
@@ -621,6 +622,32 @@ async function checkHideDuringEdit({ api, ui, view, time, select, batch }) {
   await until(() => !ui.more.disabled, ui.library);
   await ui.more.onclick();
   check(ui.rows.length === 21, 'reopening starts with a fresh set of page codes');
+  const currentRow = ui.rows[0];
+  ui.pendingEdit.onUpdated(JSON.parse(JSON.stringify({ ...api.data[0], title: 'From previous view' })));
+  check(ui.rows[0] === currentRow && !ui.notice.textContent, 'late title change cannot update a reopened list');
+
+  ui.deferDeletion = true;
+  ui.find('.delete').click();
+  ui.dialog.open = false;
+  await select('active');
+  ui.pendingEdit.onRemoved('Deleted in previous filter');
+  check(!ui.notice.textContent && ui.rows.length === 20, 'late deletion cannot update a different filter');
+  api.data[20] = api.data[0];
+  await ui.more.onclick();
+  check(ui.rows.length === 20 && ui.notice.dataset.state === 'error', 'late deletion preserves duplicate detection');
+}
+
+async function checkQueuedDeletion({ api, ui, time, select, link }) {
+  api.outboundMillis = api.inboundMillis = 0;
+  api.data = [link('first', 500), link('second', 1_000)];
+  await select('active');
+  ui.find('.delete').click();
+  time.advance(500);
+  check(ui.rows.length === 1 && !ui.rows[0].hidden && ui.notice.textContent === 'Deleted',
+    'removed deadline cannot hide the surviving link or clear confirmation');
+  time.advance(500);
+  check(ui.rows[0].hidden && getComputedStyle(ui.rows[0]).display === 'none', 'expired row is visually hidden');
+  check(ui.notice.textContent === 'No links match this filter.', 'empty state after last remaining deadline');
 }
 
 async function checkLegacyClock({ api, ui, time, select, link }) {
