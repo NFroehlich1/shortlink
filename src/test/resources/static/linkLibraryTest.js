@@ -27,7 +27,8 @@ export async function testFilterClock() {
   const scenarios = [
     checkFilterTransitions, checkRequestedFilters, checkAsymmetricDelay, checkWindowAfterClockCorrection, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
     checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkAppendAfterStaleRefresh,
-    checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning, checkTimestamps, checkDuplicatePage,
+    checkActionsAfterFailedRefresh, checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning,
+    checkTimestamps, checkDuplicatePage,
     checkPagingAfterFailure, checkInvalidDataAndRendering
   ];
   for (const scenario of scenarios) {
@@ -372,6 +373,30 @@ async function checkAppendAfterStaleRefresh({ api, ui, select, batch, unavailabl
   check(rows.length === 21 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
   await ui.refresh();
   check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
+}
+
+async function checkActionsAfterFailedRefresh({ api, ui, select, batch, unavailable }) {
+  api.data = batch(2);
+  await select('all');
+  api.interrupt = () => unavailable;
+  await ui.refresh();
+  api.interrupt = null;
+  ui.find('.rename').click();
+  api.data[0].title = 'Saved';
+  ui.pendingEdit.onUpdated(JSON.parse(JSON.stringify(api.data[0])));
+  ui.dialog.open = false;
+  await Promise.resolve();
+  const { notice } = ui;
+  check(notice.textContent.includes('Title saved.') && notice.textContent.includes('stale'),
+    'confirm title and retain the stale warning');
+  check(document.activeElement === ui.find('.rename'), 'return focus after saving');
+  ui.find('.delete').click();
+  api.data.shift();
+  check(notice.textContent.includes('Deleted') && notice.textContent.includes('stale'),
+    'confirm deletion and retain the stale warning');
+  await ui.refresh();
+  check(!notice.textContent.includes('stale') && !notice.textContent.includes('Deleted'),
+    'refresh replaces both messages');
 }
 
 async function checkTitleEditAtExpiry({ api, time, ui, select, link }) {

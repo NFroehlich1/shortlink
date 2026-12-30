@@ -2,7 +2,8 @@ import { request, requestTimeoutMillis } from '../../core/http.js';
 import { PageReadError } from './linkApi.js';
 
 const intervalMillis = 60_000;
-const maxRetryMillis = 5 * intervalMillis;
+const invalidRetryFallbackMillis = 5 * intervalMillis;
+const maxTimerMillis = 2_147_483_647;
 export const INITIAL = 'initial';
 export const APPEND = 'append';
 export const REFRESH = 'refresh';
@@ -57,7 +58,24 @@ export class LinkPages {
 // A static HEAD request avoids spending the owner's API quota to check time after sleep.
 async function readServerTime() {
   const response = await request('/', { method: 'HEAD' });
-  return response.ok ? Date.parse(response.headers.get('Date')) : NaN;
+  return response.ok ? httpDateMillis(response.headers.get('Date')) : NaN;
+}
+
+// Date.parse also accepts unrelated inputs such as "1.5" as calendar dates.
+function httpDateMillis(value) {
+  const millis = Date.parse(value);
+  return Number.isFinite(millis) && new Date(millis).toUTCString() === value ? millis : NaN;
+}
+
+function retryDelayMillis(retryAfter, serverDate) {
+  if (!retryAfter) return 0;
+  if (/^\d+$/.test(retryAfter)) {
+    const delay = Number(retryAfter) * 1000;
+    return Number.isSafeInteger(delay) ? delay : invalidRetryFallbackMillis;
+  }
+  // Comparing an absolute deadline to the device clock could release the limit early.
+  const delay = httpDateMillis(retryAfter) - serverDate;
+  return Number.isSafeInteger(delay) ? Math.max(0, delay) : invalidRetryFallbackMillis;
 }
 
 // Only monotonic elapsed time or a fresh server sample may shorten a rate limit.
@@ -74,14 +92,8 @@ export function createCooldown(now, drift, readTime) {
     request.throttled = true;
     penaltySeconds = Math.min(60, penaltySeconds * 2 || 2);
     const retry = response.headers.get('Retry-After');
-    const serverDate = Date.parse(response.headers.get('Date'));
-    let delay = Number(retry) * 1000;
-    if (retry && !/^\d+$/.test(retry)) {
-      const deadline = Date.parse(retry);
-      // An absolute Retry-After is unsafe to compare with an untrusted client clock.
-      delay = Number.isFinite(serverDate) ? deadline - serverDate : maxRetryMillis;
-    }
-    const duration = Math.min(maxRetryMillis, Math.max(penaltySeconds * 1000, delay || 0));
+    const serverDate = httpDateMillis(response.headers.get('Date'));
+    const duration = Math.max(penaltySeconds * 1000, retryDelayMillis(retry, serverDate));
     until = now() + duration;
     serverDeadline = serverDate + duration;
     offset = drift();
@@ -189,7 +201,8 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     const remaining = cooldown.remaining();
     clock.clearTimeout(timer);
     const delay = Math.max(0, refreshRemaining(), remaining);
-    timer = clock.setTimeout(resume, delay);
+    // Browser timers use signed 32-bit delays. resume rechecks the full deadline.
+    timer = clock.setTimeout(resume, Math.min(delay, maxTimerMillis));
   }
 
   function resume() {

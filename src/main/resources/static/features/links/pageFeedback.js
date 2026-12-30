@@ -28,8 +28,13 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
 
   function show(message = listMessage(), state = 'empty') {
     const messages = [initialError, refreshWarning, appendError, clockWarning].filter(Boolean);
-    if (!messages.length || state === 'loading') messages.push(message);
-    else state = 'error';
+    const actionConfirmed = state === 'success' || state === 'info';
+    if (messages.length && state !== 'loading') {
+      if (actionConfirmed) messages.unshift(message);
+      state = 'error';
+    } else {
+      messages.push(message);
+    }
     if (isPaused()) messages.push('Updates paused. Reselect a filter to refresh.');
     showFeedback(notice, messages.filter(Boolean).join(' '), state);
   }

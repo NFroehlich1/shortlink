@@ -181,6 +181,31 @@ function focusedView() {
   return view;
 }
 
+function testLongRetryAfter(seconds, retryAfter) {
+  const { clock, advance, timers } = createTestClock();
+  let reads = 0;
+  const requests = createPageRequests(() => reads++, new TestEvents(), clock, focusedView());
+  const request = requests.begin(REFRESH);
+  const headers = { Date: 'Thu, 01 Jan 2026 00:00:00 GMT', 'Retry-After': retryAfter };
+  requests.throttle(request, new Response(null, { status: 429, headers }));
+  requests.finish(request, FAILED);
+  check([...timers.values()].every(timer => timer.due <= 2_147_483_647), 'timer fits a browser delay');
+  advance(299_999);
+  const manual = requests.begin(APPEND);
+  check(manual.throttled, 'manual reads obey the same cooldown');
+  requests.finish(manual, BLOCKED);
+  advance(seconds * 1000 - 300_000);
+  check(!reads, 'no read before the full Retry-After delay');
+  advance(1);
+  check(reads === 1, 'exactly one read at the server deadline');
+  requests.cancel();
+}
+
+testLongRetryAfter(300, '1.5');
+testLongRetryAfter(600, '600');
+testLongRetryAfter(600, 'Thu, 01 Jan 2026 00:10:00 GMT');
+testLongRetryAfter(2_147_484, '2147484');
+
 async function testWakeDuringEdit() {
   const { clock, advance, timers } = createTestClock();
   const dialog = new TestEvents();
