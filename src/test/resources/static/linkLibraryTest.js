@@ -232,10 +232,12 @@ async function checkWindowAfterClockCorrection({ api, ui, time, link, select }) 
   await ui.refresh();
   check(boundary.hidden && !inside.hidden, 'hide only deadlines beyond the corrected window');
   check(document.activeElement.value === 'expiring-soon', 'move focus off hidden row');
+  const readsAfterCorrection = api.reads;
   time.advance(1_999);
   check(boundary.hidden, 'still outside by one millisecond');
   time.advance(1);
-  check(!boundary.hidden && !boundary.querySelector('.copy').disabled, 'reenter at seven days without a read');
+  check(!boundary.hidden && !boundary.querySelector('.copy').disabled, 'reenter at seven days');
+  check(api.reads === readsAfterCorrection, 'window reentry does not fetch another page');
   time.advance(10_000);
   check(inside.hidden && !boundary.hidden, 'regular expiry still works');
 }
