@@ -1,13 +1,11 @@
+import { check, waitFor } from './browserAssertions.js';
+
 const root = typeof window === 'undefined' ? '../../../main/resources/static/' : '/';
 const { requestTimeoutMillis } = await import(root + 'core/http.js');
 const { PageReadError } = await import(root + 'features/links/linkApi.js');
 const { createPageFeedback } = await import(root + 'features/links/pageFeedback.js');
 const { ServerClock } = await import(root + 'features/links/linkDeadlines.js');
 const { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createCooldown, createPageRequests } = await import(root + 'features/links/pageRequests.js');
-
-function check(ok, reason) {
-  if (!ok) throw new Error(reason);
-}
 
 function testServerClock() {
   const server = new ServerClock();
@@ -109,15 +107,18 @@ export function createTestClock() {
     return matches[0].due - now;
   };
   function advance(ms) {
+    const pending = [];
     const end = now + ms;
     while (timers.size) {
       const [id, { run, due }] = [...timers].sort((a, b) => a[1].due - b[1].due)[0];
       if (due > end) break;
       timers.delete(id);
       now = Math.max(now, due);
-      run();
+      const result = run();
+      if (result instanceof Promise) pending.push(result);
     }
     now = Math.max(now, end);
+    return pending;
   }
   return { clock, timers, callbacks, wait, advance };
 }
@@ -388,10 +389,10 @@ async function testOfflineRecovery() {
   }
   advance(requestTimeoutMillis - 1);
   check(attempts === 1, 'blocked actions cannot advance the retry');
-  advance(1);
-  await Promise.resolve();
-  await Promise.resolve();
-  check(attempts === 2, 'one automatic confirmation retry without focus');
+  const pending = advance(1);
+  check(pending.length === 1, 'one confirmation scheduled without focus');
+  const confirmed = await waitFor(pending[0], 'offline cooldown confirmation');
+  check(!confirmed && attempts === 2, 'failed retry leaves the cooldown in place');
   advance(300_000 - requestTimeoutMillis - 1);
   check(!reads() && attempts === 2, 'failed confirmation keeps the monotonic deadline');
   advance(1);

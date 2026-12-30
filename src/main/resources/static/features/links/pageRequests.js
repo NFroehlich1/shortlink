@@ -173,7 +173,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
       clock.clearTimeout(confirmationRetry);
       // Retry once without requiring a second focus event. The original deadline stays armed.
       confirmationRetry = clock.setTimeout(() => {
-        if (ready()) cooldown.confirm(schedule);
+        if (ready()) return cooldown.confirm(schedule);
       }, requestTimeoutMillis);
     });
   }

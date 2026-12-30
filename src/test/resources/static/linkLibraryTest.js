@@ -12,6 +12,21 @@ async function checkTextNodeUpdate() {
   await ready;
 }
 
+async function checkOverlappingWaits() {
+  const root = document.createElement('div');
+  const waitingForRow = () => root.hasChildNodes();
+  const waitingForLabel = () => root.textContent === 'Ready';
+  const row = until(waitingForRow, root);
+  const label = until(waitingForLabel, root);
+  root.append('Loading');
+  await row;
+  const remaining = document.documentElement.dataset.waiting;
+  root.textContent = 'Ready';
+  await label;
+  check(remaining === 'waitingForLabel', 'retain the second wait');
+  check(!document.documentElement.dataset.waiting, 'last wait clears the marker');
+}
+
 async function checkWaitFailures() {
   const neverStarted = Promise.withResolvers();
   const missing = await waitFor(neverStarted.promise, 'expired filter request', 1).catch(error => error);
@@ -41,6 +56,7 @@ async function checkWaitFailures() {
 export async function testFilterClock() {
   await checkWaitFailures();
   await checkTextNodeUpdate();
+  await checkOverlappingWaits();
   const scenarios = [
     checkFilterTransitions,
     checkAppendedDeadlines,

@@ -13,11 +13,17 @@ export async function waitFor(promise, condition, timeoutMillis = waitTimeoutMil
   }
 }
 
+const activeWaits = new Map();
+
+function showActiveWaits() {
+  const page = document.documentElement;
+  if (activeWaits.size) page.dataset.waiting = [...activeWaits.values()].join(' | ');
+  else delete page.dataset.waiting;
+}
+
 export async function until(test, root = document.body, timeoutMillis = waitTimeoutMillis) {
   if (test()) return;
-  const page = document.documentElement;
   const condition = test.name || test.toString();
-  page.dataset.waiting = condition;
   let observer;
   try {
     const changed = new Promise((resolve, reject) => {
@@ -30,10 +36,13 @@ export async function until(test, root = document.body, timeoutMillis = waitTime
       });
       observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
     });
+    activeWaits.set(observer, condition);
+    showActiveWaits();
     await waitFor(changed, condition, timeoutMillis);
   } finally {
     observer?.disconnect();
-    delete page.dataset.waiting;
+    activeWaits.delete(observer);
+    showActiveWaits();
   }
 }
 
