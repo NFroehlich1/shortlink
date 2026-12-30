@@ -41,7 +41,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function listMessage() {
     if (pages.paused) return '';
-    if (hasVisibleLinks()) return '';
+    if (deadlines.hasVisibleLinks()) return '';
     if (!more.hidden) return 'Load more to see earlier links.';
     return filter.value === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
@@ -77,7 +77,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (kind !== REFRESH || retry) feedback.loading();
     let stage = 'read';
     let outcome;
-    let appendedRows;
     try {
       if (request.throttled) {
         outcome = BLOCKED;
@@ -89,7 +88,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!result || !request.readable()) return feedback.cancelLoading();
 
       stage = 'render';
-      appendedRows = applyPageResult(result, kind, clockOnly);
+      for (const sample of result.samples) deadlines.server.observe(sample);
+      const appendedRows = clockOnly ? null : display(result, kind);
+      stage = 'deadlines';
+      deadlines.refresh(appendedRows);
+      stage = 'feedback';
+      if (clockOnly) feedback.clockChanged();
+      else feedback.loaded(kind, result.next);
       outcome = COMPLETE;
     } catch (error) {
       if (!request.current()) return;
@@ -97,15 +102,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       outcome = FAILED;
       handleReadFailure(error, request, before, clockOnly);
     } finally {
-      if (request.current()) finishLoad(request, outcome, restoreFocus, appendedRows);
+      if (request.current()) finishLoad(request, outcome, restoreFocus);
     }
-  }
-
-  function applyPageResult(result, kind, clockOnly) {
-    // Only a fully validated set of pages can change expiry times on the current list.
-    for (const sample of result.samples) deadlines.server.observe(sample);
-    if (clockOnly) feedback.clockChanged();
-    else return display(result, kind);
   }
 
   function handleReadFailure(error, request, before, clockOnly) {
@@ -114,10 +112,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     else feedback.failed(request.kind, before, request.throttled);
   }
 
-  function finishLoad(request, outcome, restoreFocus, appendedRows) {
+  function finishLoad(request, outcome, restoreFocus) {
     try {
-      if (outcome === COMPLETE) deadlines.refresh(appendedRows);
-      else deadlines.advance();
+      if (outcome !== COMPLETE) deadlines.advance();
     } catch (error) {
       return reportDisplayFailure('deadlines', error);
     } finally {
@@ -154,7 +151,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     else render(list, links, records, linkRow, focusFilter);
     pages.commit(kind, result);
     if (!next && more.matches(':focus')) focusFilter();
-    feedback.loaded(kind, next);
     return appendedRows;
   }
 
@@ -221,9 +217,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         row.remove();
         pages.remove(item.code);
         onDeleted(item.code);
-        feedback.show(message, 'info');
-        if (!hasVisibleLinks() && !more.hidden) more.click();
         deadlines.refresh();
+        feedback.show(message, 'info');
+        if (!deadlines.hasVisibleLinks() && !more.hidden) more.click();
       },
       onUpdated(response) {
         if (!pages) return;
@@ -249,10 +245,6 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         });
       }
     });
-  }
-
-  function hasVisibleLinks() {
-    return list.querySelector('li:not([hidden])') !== null;
   }
 
   function updateVisibility() {

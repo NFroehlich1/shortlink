@@ -245,28 +245,51 @@ async function checkWindowAfterClockCorrection({ api, ui, time, link, select }) 
   check(inside.hidden && !boundary.hidden, 'regular expiry still works');
 }
 
-async function checkFilteredDeadlines({ api, time, ui, select, link, batch }) {
-  const { find, list, rows } = ui;
-  const { advance } = time;
+function trackListQueries(list) {
+  const queries = [];
+  for (const method of ['querySelector', 'querySelectorAll']) {
+    const original = list[method].bind(list);
+    list[method] = selector => {
+      queries.push(method + '(' + selector + ')');
+      return original(selector);
+    };
+  }
+  return {
+    assertNone(stage) {
+      check(!queries.length, stage + ' rescanned the list with ' + queries.join(', '));
+    },
+    restore() {
+      delete list.querySelector;
+      delete list.querySelectorAll;
+    }
+  };
+}
+
+async function checkFilteredDeadlines({ api, time, ui, select, link, batch, deadline }) {
+  const { find, list, rows, notice } = ui;
   for (const status of ['active', 'expiring-soon']) {
     api.data = status === 'active' ? [link('short', 2_000)] : [];
     await select(status);
     check(!find('li:not([hidden])') && !find('a[href]'), status + ' is empty on arrival');
     api.data = batch(20, 10_000);
+    api.data[18].expiresAt = deadline(11_000);
+    api.data[19].expiresAt = deadline(12_000);
     await ui.refresh();
     check(rows.length === 20 && !find('.copy').disabled, 'fast client clock');
     find('.copy').focus();
-    const queryRows = list.querySelectorAll.bind(list);
-    let scans = 0;
-    list.querySelectorAll = selector => {
-      scans++;
-      return queryRows(selector);
-    };
-    advance(7_000);
-    delete list.querySelectorAll;
-    check(scans === 0, 'deadline timer does not rescan the list');
-    find('.rename').focus();
-    check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
+    const queries = trackListQueries(list);
+    try {
+      time.advance(7_000);
+      check(rows[17].hidden && !rows[18].hidden && !notice.textContent, status + ' hidden prefix');
+      check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
+      time.advance(1_000);
+      check(rows[18].hidden && !rows[19].hidden && !notice.textContent, status + ' last visible link');
+      time.advance(1_000);
+      check(rows[19].hidden && notice.textContent === 'No links match this filter.', status + ' last expiry');
+      queries.assertNone(status + ' staggered expiry');
+    } finally {
+      queries.restore();
+    }
   }
 }
 
@@ -276,17 +299,13 @@ async function checkAppendedDeadlines({ api, time, ui, select, batch, link }) {
   api.data.push(link('earlier', 5_000));
   await select('active');
   const { list, rows, more } = ui;
-  const query = list.querySelectorAll.bind(list);
-  let scans = 0;
-  list.querySelectorAll = selector => {
-    scans++;
-    return query(selector);
-  };
+  const queries = trackListQueries(list);
   try {
     await more.onclick();
-    check(rows.length === 21 && !scans, 'append schedules only new rows');
+    check(rows.length === 21, 'append renders the new row');
+    queries.assertNone('append');
   } finally {
-    delete list.querySelectorAll;
+    queries.restore();
   }
   time.advance(5_000);
   check(rows[20].hidden && !rows[0].hidden, 'new earliest deadline takes precedence');

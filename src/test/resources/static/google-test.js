@@ -36,6 +36,13 @@ async function testLinkLibrary() {
   check(codes.length === new Set(codes).size && $('#more').hidden, 'no duplicates');
 }
 
+async function testPublicLinkSettings() {
+  const api = await import('/features/links/linkApi.js?server-settings');
+  await api.loadPublicOrigin();
+  const { linkPageSize, expiringSoonDays } = api.linkSettings();
+  check(linkPageSize === 20 && expiringSoonDays === 7, 'GET /api/config supplies a 20-link page and a seven-day window');
+}
+
 async function testOriginRetry() {
   const { readServerTime } = await import('/features/links/pageRequests.js');
   window.fetch = (path, options) => {
@@ -597,6 +604,7 @@ async function testSignOut() {
 }
 
 try {
+  await testPublicLinkSettings();
   await testLinkLibrary();
   await testOriginRetry();
   await testStatusFilters();

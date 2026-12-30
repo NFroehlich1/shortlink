@@ -47,12 +47,14 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     }
   }, clock);
   const queues = new PageDeadlines();
+  let hiddenCount = 0;
   let lastUpdate = -Infinity;
   let filter;
 
   function reset(selection) {
     timer.stop();
     queues.clear();
+    hiddenCount = 0;
     filter = selection;
   }
 
@@ -62,6 +64,7 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     if (row.hidden === hidden) return false;
     if (hidden && row.matches(':focus-within')) focusFilter();
     row.hidden = hidden;
+    hiddenCount += hidden ? 1 : -1;
     return true;
   }
 
@@ -70,12 +73,17 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
   function refresh(appendedRows) {
     const now = server.estimate(clock.performance.now());
     const incremental = appendedRows && now >= lastUpdate;
-    if (!incremental) queues.clear();
+    if (!incremental) {
+      queues.clear();
+      hiddenCount = 0;
+    }
     const rows = incremental ? appendedRows : list.querySelectorAll('[data-expires]');
     const pending = [];
     const windowMillis = filter.soon ? linkSettings().windowMillis : Infinity;
     let changed = false;
     for (const row of rows) {
+      // Reused rows may already be hidden. Only dated rows can be hidden by a filter.
+      if (row.hidden) hiddenCount++;
       if (!row.dataset.expires) continue;
       const deadline = Date.parse(row.dataset.expires);
       const expired = deadline <= now;
@@ -100,7 +108,11 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     timer.schedule(clock.Date.now() + (queues.next - now));
   }
 
-  return { server, refresh, advance, reset };
+  function hasVisibleLinks() {
+    return list.childElementCount > hiddenCount;
+  }
+
+  return { server, refresh, advance, reset, hasVisibleLinks };
 }
 
 function setExpired(row, expired) {

@@ -179,7 +179,7 @@ Pages are live. Each request evaluates the filter at its own database time, retu
 Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. Older unfiltered responses without a database timestamp use the midpoint of the HTTP Date’s one-second interval at zero network delay. Filtered pages require database time. Hiding the library releases the accumulated page codes. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. A backward server correction can move an existing row outside the seven-day window. The browser hides it until it enters the window again. The server always enforces expiry.
 
 A saved edit or deletion is confirmed alongside any stale list warning. If saving reloads the current filter, a failed read keeps both messages. A successful reload clears the warning and confirms the edit. Switching filters clears the previous messages. If both refresh and pagination fail, **Retry older links** retries only the next page. The stale warning remains until the visible list refreshes.
-Each page sorts its own deadlines. A min-heap tracks the next event across pages, with one timer for the entire list. Reading the next deadline takes constant time. Updating the heap takes at most logarithmic time in the number of pending pages. A backward clock correction rebuilds the schedule because previously expired links can become active again.
+Each page sorts its own deadlines. A min-heap tracks the next event across pages, with one timer for the entire list. Reading the next deadline takes constant time. Updating the heap takes at most logarithmic time in the number of pending pages. The scheduler counts hidden rows as visibility changes, so showing an empty list message never searches through expired rows. A backward clock correction rebuilds the schedule because previously expired links can become active again.
 
 #### Retry timing
 
@@ -231,6 +231,22 @@ but only 30 for the sparse one. The custom plan used creation order and discarde
 which plans the driver actually uses under the target workload before forcing a
 strategy. These forced plans on temporary tables exclude network and concurrent
 traffic. The sample p95 cannot establish a production latency guarantee.
+
+#### Concurrent first-page reads
+
+A separate 60-second pgbench run on PostgreSQL 17.12 (ARM64, two CPUs, 768 MiB)
+used four clients and two worker threads. It completed 45,972 transactions with
+zero errors. Mean latency was 5.220 ms, p95 was 50.011 ms and p99 was 57.525 ms.
+The four 15-second intervals ranged from 735 to 783 transactions per second.
+
+To repeat it in a disposable database, use the 400,000-row fixture and both
+indexes from [filter-plans.sql](filter-plans.sql) on a shared table. Analyze it
+before starting. Run the first-page query with an empty cursor literal, a 168-hour
+window and a limit of 21. Randomly select owner 3 or 4 with equal probability
+per transaction. Use prepared statements with automatic plan selection and
+record individual transaction latencies with pgbench (`-n -M prepared -c 4 -j 2 -T 60 -P 15 -l`).
+These figures cover local SQL reads only. They exclude HTTP handling, writes
+and deep pagination.
 
 The `shortlink.list` timer measures the repository
 call with a single `filter` tag. Allowed values are `all`, `active`, `expired` and
