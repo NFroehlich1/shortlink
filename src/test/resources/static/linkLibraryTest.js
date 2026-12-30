@@ -3,13 +3,26 @@ import { requestTimeoutMillis } from '/core/http.js';
 import { createLinkLibrary } from '/features/links/links.js';
 import { createTestClock } from './linkStateTest.js';
 
+async function checkTextNodeUpdate() {
+  const root = document.createElement('div');
+  const label = document.createTextNode('Loading');
+  root.append(label);
+  const ready = until(() => label.data === 'Ready', root);
+  label.data = 'Ready';
+  await ready;
+}
+
 async function checkWaitFailures() {
   const neverStarted = Promise.withResolvers();
   const missing = await waitFor(neverStarted.promise, 'expired filter request', 1).catch(error => error);
   check(missing.message.includes('expired filter request'), 'identify a missing request on timeout');
   const root = document.createElement('div');
-  const timeout = await until(() => false, root, 1).catch(error => error);
-  check(timeout.message.includes('Timed out') && !document.documentElement.dataset.waiting, 'timeout cleanup');
+  function waitingForLink() {
+    return root.hasChildNodes();
+  }
+  const timeout = await until(waitingForLink, root, 1).catch(error => error);
+  check(timeout.message === 'Timed out waiting for waitingForLink', 'name the missing condition');
+  check(!document.documentElement.dataset.waiting, 'timeout cleanup');
 
   const failure = new Error('predicate failure');
   let checks = 0;
@@ -27,6 +40,7 @@ async function checkWaitFailures() {
 
 export async function testFilterClock() {
   await checkWaitFailures();
+  await checkTextNodeUpdate();
   const scenarios = [
     checkFilterTransitions,
     checkAppendedDeadlines,
@@ -188,6 +202,10 @@ async function checkAsymmetricDelay({ api, time, ui, select, link }) {
 async function checkWindowAfterClockCorrection({ api, ui, time, link, select }) {
   const weekMillis = 168 * 60 * 60 * 1000;
   api.outboundMillis = api.inboundMillis = 0;
+  api.data = [link('later', weekMillis + 1)];
+  await select('active');
+  check(ui.rows[0].dataset.code === 'later' && !ui.rows[0].hidden, 'active includes links beyond seven days');
+
   api.data = [link('boundary', weekMillis), link('inside', 10_000)];
   await select('expiring-soon');
   const [boundary, inside] = ui.rows;
@@ -204,8 +222,6 @@ async function checkWindowAfterClockCorrection({ api, ui, time, link, select }) 
   check(!boundary.hidden && !boundary.querySelector('.copy').disabled, 'reenter at seven days without a read');
   time.advance(10_000);
   check(inside.hidden && !boundary.hidden, 'regular expiry still works');
-  await select('active');
-  check(!ui.rows[0].hidden, 'active has no upper boundary');
 }
 
 async function checkFilteredDeadlines({ api, time, ui, select, link, batch }) {
@@ -299,6 +315,7 @@ async function checkDeletionAndRetry({ api, time, ui, select, link, batch, unava
   const retry = more.onclick();
   check(more.disabled, 'single retry');
   await retry;
+  check(!more.disabled && more.hidden, 'completed retry releases the button on the last page');
   check(rows.length === 21 && rows[0].dataset.code === 'new0', 'retry shifted pages');
 }
 
@@ -427,7 +444,7 @@ async function checkClockCorrectionAndRenewal({ api, time, ui, select, deadline,
 
 async function checkAppendAfterStaleRefresh({ api, ui, select, batch, unavailable }) {
   const { rows, more, notice } = ui;
-  api.data = batch(21);
+  api.data = batch(41);
   await select('all');
   api.interrupt = () => unavailable;
   await ui.refresh();
@@ -439,7 +456,8 @@ async function checkAppendAfterStaleRefresh({ api, ui, select, batch, unavailabl
   const append = more.onclick();
   check(notice.textContent.includes('stale'), 'keep stale warning during append');
   await append;
-  check(rows.length === 21 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
+  check(!more.disabled && !more.hidden && more.textContent === 'Load more', 'restore pagination after retry');
+  check(rows.length === 40 && notice.textContent.includes('stale'), 'append does not refresh existing rows');
   await ui.refresh();
   check(!notice.textContent.includes('stale'), 'refresh repairs both pages');
 }

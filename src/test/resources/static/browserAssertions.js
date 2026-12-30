@@ -16,7 +16,7 @@ export async function waitFor(promise, condition, timeoutMillis = waitTimeoutMil
 export async function until(test, root = document.body, timeoutMillis = waitTimeoutMillis) {
   if (test()) return;
   const page = document.documentElement;
-  const condition = test.toString().slice(6);
+  const condition = test.name || test.toString();
   page.dataset.waiting = condition;
   let observer;
   try {
@@ -28,7 +28,7 @@ export async function until(test, root = document.body, timeoutMillis = waitTime
           reject(error);
         }
       });
-      observer.observe(root, { attributes: true, childList: true, subtree: true });
+      observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
     });
     await waitFor(changed, condition, timeoutMillis);
   } finally {
