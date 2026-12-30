@@ -178,9 +178,9 @@ Pages are live. Each request evaluates the filter at its own database time, retu
 
 Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. A backward server correction can move an existing row outside the seven-day window. The browser hides it until it enters the window again. The server always enforces expiry.
 
-A saved edit or deletion is confirmed alongside any stale list warning. Only a successful refresh clears that warning.
+A saved edit or deletion is confirmed alongside any stale list warning. If saving reloads the current filter, a failed read keeps both messages. A successful reload clears the warning and confirms the edit. Switching filters clears the previous messages. Appending an older page sorts only its deadlines unless a backward clock correction requires rebuilding the list.
 
-HTTP 429 pauses list reads for at least the delay in `Retry-After`, including delays longer than five minutes. The client accepts whole seconds or a standard GMT date relative to the server's `Date`. An unusable value (including a date without server time) falls back to five minutes. A missing header uses exponential backoff from two to sixty seconds. After sleep, the browser can confirm elapsed time from the Date header of a same-origin HEAD request to the home page. Without a reliable server time, only the monotonic clock counts toward the delay. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
+HTTP 429 pauses list reads for at least the delay in `Retry-After`, including delays longer than five minutes. The client accepts whole seconds or a standard GMT date relative to the server's `Date`. An unusable value (including an empty header or a date without server time) falls back to five minutes. A missing header uses exponential backoff from two to sixty seconds. After sleep, a same-origin HEAD request bypasses the browser cache. When inferring elapsed time from whole-second HTTP dates, the client allows one extra second of uncertainty for relative delays. The original monotonic deadline remains an upper bound on the wait. Without a reliable server time, only the monotonic clock counts toward the delay. Ten in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
 
 #### Upgrading from V10
 
@@ -190,7 +190,29 @@ Monitor `pg_stat_progress_create_index` and allow time for older transactions to
 
 V11 replaces the transactional draft from this PR. If a preview database already applied that draft, its checksum differs. Recreate disposable previews or plan a reviewed reconciliation against a backup before upgrading a persistent preview. Never disable checksum validation.
 
-PostgreSQL 17.12, 100k links, median of three warm first pages for `expiring-soon`. Permanent links 3.244 ms (parallel scan) to 0.020 ms (expiry index), expired 0.031 ms, due in one hour 0.019 ms (creation index).
+#### Reproduce filter query plans
+
+Run `psql -X -d <disposable_database> -f docs/filter-plans.sql` from the project root.
+The [fixture](filter-plans.sql) uses temporary tables and rolls back. It measures the first-page
+selection inside `findRecentLinks`, including the extra row used to detect the next page.
+Each row below represents one owner with 100,000 links on local PostgreSQL 17.12.
+Numbers are median execution times in milliseconds from three warm runs after one warm-up.
+
+| Expiring soon | Creation index | Both indexes (V11) | Materialize matches before ordering |
+| --- | ---: | ---: | ---: |
+| All permanent | 4.313 | 4.384 | 0.015 |
+| All expired | 4.516 | 4.609 | 0.011 |
+| All due in one hour | 0.010 | 0.010 | 14.121 |
+| Only the oldest 30 due | 4.274 | 4.270 | 0.020 |
+
+With this distribution the planner chose creation order even with both indexes.
+It filtered out 99,970 rows for the sparse owner. Forcing materialization improved sparse
+reads but processed all 100,000 matches for the dense owner. Keep the planner's choice
+and inspect actual plans before tuning. Temporary tables, custom plans and warm buffers
+do not measure production tail latency or deep cursors. Compare buffers, rows removed
+and sort sizes as well as timings. The `shortlink.list` timer measures the repository
+call with a single `filter` tag. Allowed values are `all`, `active`, `expired` and
+`expiring-soon`. Invalid filter requests are counted separately as HTTP errors.
 
 ### Expiry, deletion and QR codes
 

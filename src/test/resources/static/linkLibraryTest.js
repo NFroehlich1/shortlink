@@ -25,11 +25,27 @@ async function checkWaitFailures() {
 export async function testFilterClock() {
   await checkWaitFailures();
   const scenarios = [
-    checkFilterTransitions, checkRequestedFilters, checkAsymmetricDelay, checkWindowAfterClockCorrection, checkFilteredDeadlines, checkDeletionAndRetry, checkFocusDuringEdits,
-    checkRetryAfter, checkSlowPagesAndSleep, checkClockCorrectionAndRenewal, checkAppendAfterStaleRefresh,
-    checkActionsAfterFailedRefresh, checkTitleEditAtExpiry, checkRefreshDuringEdit, checkPausedWarning,
-    checkTimestamps, checkDuplicatePage,
-    checkPagingAfterFailure, checkInvalidDataAndRendering
+    checkFilterTransitions,
+    checkAppendedDeadlines,
+    checkExpiryReloadFeedback,
+    checkRequestedFilters,
+    checkAsymmetricDelay,
+    checkWindowAfterClockCorrection,
+    checkFilteredDeadlines,
+    checkDeletionAndRetry,
+    checkFocusDuringEdits,
+    checkRetryAfter,
+    checkSlowPagesAndSleep,
+    checkClockCorrectionAndRenewal,
+    checkAppendAfterStaleRefresh,
+    checkActionsAfterFailedRefresh,
+    checkTitleEditAtExpiry,
+    checkRefreshDuringEdit,
+    checkPausedWarning,
+    checkTimestamps,
+    checkDuplicatePage,
+    checkPagingAfterFailure,
+    checkInvalidDataAndRendering,
   ];
   for (const scenario of scenarios) {
     document.documentElement.dataset.stage = scenario.name;
@@ -84,7 +100,7 @@ function createClockFixture() {
       else dialog.open = true;
     }
   };
-  const view = createLinkLibrary({ actions, onDeleted() {} }, { library, clock, read, dialog });
+  const view = createLinkLibrary({ actions, onDeleted() {}, onExpiryChanged() {} }, { library, clock, read, dialog });
   async function select(status) {
     find('[value=' + status + ']').click();
     await until(() => !more.disabled, library);
@@ -212,6 +228,52 @@ async function checkFilteredDeadlines({ api, time, ui, select, link, batch }) {
     find('.rename').focus();
     check(!rows[0].checkVisibility() && document.activeElement.value === status, status + ' expiry and focus');
   }
+}
+
+async function checkAppendedDeadlines({ api, time, ui, select, batch, link }) {
+  api.outboundMillis = api.inboundMillis = 0;
+  api.data = batch(20, 10_000);
+  api.data.push(link('earlier', 5_000));
+  await select('active');
+  const { list, rows, more } = ui;
+  const query = list.querySelectorAll.bind(list);
+  let scans = 0;
+  list.querySelectorAll = selector => {
+    scans++;
+    return query(selector);
+  };
+  try {
+    await more.onclick();
+    check(rows.length === 21 && !scans, 'append schedules only new rows');
+  } finally {
+    delete list.querySelectorAll;
+  }
+  time.advance(5_000);
+  check(rows[20].hidden && !rows[0].hidden, 'new earliest deadline takes precedence');
+  time.advance(5_000);
+  check(rows[0].hidden, 'original deadline still fires');
+}
+
+async function checkExpiryReloadFeedback({ api, ui, select, link, unavailable }) {
+  const { find, rows, notice, more, dialog } = ui;
+  api.data = [link('soon')];
+  await select('expiring-soon');
+  api.interrupt = () => unavailable;
+  await ui.refresh();
+  find('.expiry').click();
+  const permanent = { ...api.data[0], expiresAt: null };
+  api.data = [];
+  dialog.open = false;
+  const reload = ui.pendingEdit.onUpdated(JSON.parse(JSON.stringify(permanent)));
+  const confirmed = () => notice.textContent.includes('This link no longer expires.');
+  check(confirmed() && notice.textContent.includes('stale'), 'saved edit stays visible during reload');
+  await reload;
+  check(confirmed() && notice.textContent.includes('stale') && !more.hidden, 'reload failure retains both messages');
+  api.interrupt = null;
+  await more.onclick();
+  check(!rows.length && confirmed() && !notice.textContent.includes('stale'), 'retry clears only the warning');
+  await select('all');
+  check(!confirmed(), 'filter change clears confirmation');
 }
 
 async function checkDeletionAndRetry({ api, time, ui, select, link, batch, unavailable }) {
@@ -419,6 +481,7 @@ async function checkTitleEditAtExpiry({ api, time, ui, select, link }) {
   dialog.open = false;
   await reload;
   check(!rows.length && document.activeElement.value === 'expired', 'concurrent renewal leaves expired list');
+  check(ui.notice.textContent.includes('Title saved.'), 'reload confirms the title change');
 }
 
 async function checkRefreshDuringEdit({ api, ui, select, batch, unavailable }) {

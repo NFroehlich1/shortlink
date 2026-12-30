@@ -3,6 +3,8 @@ import { PageReadError } from './linkApi.js';
 
 const intervalMillis = 60_000;
 const invalidRetryFallbackMillis = 5 * intervalMillis;
+// HTTP Date has whole-second precision. Smaller clock differences cannot establish sleep.
+const httpDatePrecisionMillis = 1_000;
 const maxTimerMillis = 2_147_483_647;
 export const INITIAL = 'initial';
 export const APPEND = 'append';
@@ -68,7 +70,7 @@ function httpDateMillis(value) {
 }
 
 function retryDelayMillis(retryAfter, serverDate) {
-  if (!retryAfter) return 0;
+  if (retryAfter === null) return 0;
   if (/^\d+$/.test(retryAfter)) {
     const delay = Number(retryAfter) * 1000;
     return Number.isSafeInteger(delay) ? delay : invalidRetryFallbackMillis;
@@ -95,14 +97,19 @@ export function createCooldown(now, drift, readTime) {
     const serverDate = httpDateMillis(response.headers.get('Date'));
     const duration = Math.max(penaltySeconds * 1000, retryDelayMillis(retry, serverDate));
     until = now() + duration;
-    serverDeadline = serverDate + duration;
+    // Two rounded HTTP dates can overstate elapsed time by almost one second.
+    const absoluteDeadline = httpDateMillis(retry);
+    const relativeDeadline = serverDate + duration + httpDatePrecisionMillis;
+    serverDeadline = Number.isFinite(absoluteDeadline)
+      ? Math.max(absoluteDeadline, serverDate + penaltySeconds * 1000 + httpDatePrecisionMillis)
+      : relativeDeadline;
     offset = drift();
     nextAttempt = 0;
   }
 
   async function confirm(onConfirmed, onFailure) {
     if (remaining() <= 0 || confirmation || now() < nextAttempt) return false;
-    if (!Number.isFinite(serverDeadline) || Math.abs(drift() - offset) <= 1_000) return false;
+    if (!Number.isFinite(serverDeadline) || Math.abs(drift() - offset) <= httpDatePrecisionMillis) return false;
     nextAttempt = now() + requestTimeoutMillis;
     const reading = readTime();
     confirmation = reading;
@@ -144,7 +151,7 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
   let clockOffset;
   const now = () => clock.performance.now();
   const drift = () => clock.Date.now() - now();
-  const slept = start => Math.abs(drift() - start) > 1_000;
+  const slept = start => Math.abs(drift() - start) > httpDatePrecisionMillis;
   const ready = () => document.hasFocus() && !document.hidden && !dialog.open;
 
   // Ordinary polling can catch up after sleep. Rate limits use a separate monotonic deadline.
@@ -233,27 +240,30 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     timer = clock.setTimeout(watchClock, intervalMillis);
   }
 
+  function updateRefreshDeadline(kind, outcome) {
+    // Keep the first recovery deadline across manual append retries, including success.
+    if (kind === APPEND && (recovering || outcome === COMPLETE)) return;
+    refreshRemaining = countdown(intervalMillis);
+    recovering = kind === APPEND;
+  }
+
+  function resumePolling(paused) {
+    cooldown.reset();
+    clockOffset = drift();
+    listenForReturn(checkClock);
+    if (!paused) return schedule();
+    recovering = false;
+    watchClock();
+  }
+
   function finish(request, outcome, paused) {
     if (request !== active) return;
     clock.clearTimeout(timer);
     active = null;
     if (!outcome || (outcome === COMPLETE && slept(request.started))) return resume();
-    if (outcome !== COMPLETE) listenForReturn(checkRecovery);
-    if (outcome === BLOCKED) return schedule();
-    // Keep the first recovery deadline across manual retries, including success.
-    if (request.kind !== APPEND || (!recovering && outcome === FAILED)) {
-      refreshRemaining = countdown(intervalMillis);
-      recovering = request.kind === APPEND;
-    }
-    if (outcome === COMPLETE) {
-      cooldown.reset();
-      clockOffset = drift();
-      listenForReturn(checkClock);
-      if (paused) {
-        recovering = false;
-        return watchClock();
-      }
-    }
+    if (outcome !== BLOCKED) updateRefreshDeadline(request.kind, outcome);
+    if (outcome === COMPLETE) return resumePolling(paused);
+    listenForReturn(checkRecovery);
     schedule();
   }
 

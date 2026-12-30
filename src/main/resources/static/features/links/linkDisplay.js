@@ -12,7 +12,7 @@ export function destinationLabel(targetUrl) {
 // Allow a line break before a long alias without changing the text copied from the page.
 export function displayShortUrl(element, url) {
   const start = url.lastIndexOf('/') + 1;
-  element.replaceChildren(url.slice(0, start), document.createElement('wbr'), url.slice(start));
+  element.replaceChildren(url.slice(0, start), element.ownerDocument.createElement('wbr'), url.slice(start));
 }
 
 // Each view needs one timer, even when it displays many links. The server enforces expiry.

@@ -37,7 +37,17 @@ async function testLinkLibrary() {
 }
 
 async function testOriginRetry() {
-  const home = await realFetch('/', { method: 'HEAD', credentials: 'omit', cache: 'no-store' });
+  const { request } = await import('/core/http.js');
+  window.fetch = (path, options) => {
+    check(options.cache === 'no-store' && options.credentials === 'omit', 'clock probe bypasses cached responses');
+    return realFetch(path, options);
+  };
+  let home;
+  try {
+    home = await request('/', { method: 'HEAD' });
+  } finally {
+    window.fetch = realFetch;
+  }
   check(home.ok && Number.isFinite(Date.parse(home.headers.get('Date'))), 'server clock available after sleep');
   // A separate module instance starts with an empty origin cache.
   const api = await import('/features/links/linkApi.js?cold');
@@ -75,6 +85,22 @@ async function testOriginRetry() {
   }
 }
 
+// Relative luminance for the opaque sRGB colors returned by getComputedStyle.
+function contrast(first, second) {
+  function luminance(color) {
+    const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+    check(rgb, 'expected an opaque filter color');
+    const [red, green, blue] = rgb.slice(1).map(channel => {
+      const value = Number(channel) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  }
+  const a = luminance(first);
+  const b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
 async function testStatusFilters() {
   page.dataset.stage = 'link status filters';
   const filters = $('#link-status');
@@ -87,6 +113,11 @@ async function testStatusFilters() {
   active.click();
   await until(() => !more.hidden);
   check(active.matches(':focus[aria-pressed=true]'), 'selected filter keeps focus');
+  const selected = getComputedStyle(active);
+  check(contrast(selected.color, selected.backgroundColor) >= 4.5, 'selected filter text contrast');
+  check(contrast(selected.outlineColor, getComputedStyle(filters).backgroundColor) >= 3, 'focus outline contrast');
+  check(active.matches(':focus-visible') && selected.outlineStyle === 'solid' && parseFloat(selected.outlineWidth) >= 2,
+    'keyboard focus has a visible outline');
   check(!$('#expiry-window').checkVisibility(), 'window explanation is exclusive to expiring soon');
   check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth, 'mobile fit');
   check(rows.length === 20 && !$('#links .expired'), 'API and browser agree on page size');
@@ -97,13 +128,16 @@ async function testStatusFilters() {
 
   const delayed = Promise.withResolvers();
   const started = Promise.withResolvers();
-  window.fetch = () => {
-    started.resolve();
-    return delayed.promise;
-  };
-  select('expired').click();
-  await started.promise;
-  window.fetch = realFetch;
+  try {
+    window.fetch = () => {
+      started.resolve();
+      return delayed.promise;
+    };
+    select('expired').click();
+    await started.promise;
+  } finally {
+    window.fetch = realFetch;
+  }
   select('expiring-soon').click();
   delayed.resolve(new Response(null, { status: 401 }));
   await until(() => notice.dataset.state === 'empty');
@@ -111,10 +145,13 @@ async function testStatusFilters() {
   check(!rows.length && notice.textContent.includes('No links match') && $('#expiry-window').checkVisibility(), 'window');
 
   check($('#expiry-window').textContent.includes('next 7 days'), 'display the tested 168-hour expiry window');
-  window.fetch = async () => new Response(null, { status: 503 });
-  select('expired').click();
-  await until(() => notice.dataset.state === 'error');
-  window.fetch = realFetch;
+  try {
+    window.fetch = async () => new Response(null, { status: 503 });
+    select('expired').click();
+    await until(() => notice.dataset.state === 'error');
+  } finally {
+    window.fetch = realFetch;
+  }
   more.click();
   await until(() => rows.length);
   check(rows.length === 2 && !$('#links li:not(.expired)') && more.hidden, 'retry expired');
@@ -402,7 +439,8 @@ async function testExpiryEditAndTitleRemoval(created) {
   $('#manage [value=never]').click();
   $('#confirm').click();
   await until(() => !$('#manage').open);
-  await until(() => $('#library-message').dataset.state === 'empty');
+  await until(() => $('#library-message').dataset.state === 'success');
+  check($('#library-message').textContent.includes('This link no longer expires.'), 'permanent expiry confirmed');
   check(!$('#links').children.length, 'permanent link leaves expiring soon');
   check(document.activeElement.value === 'expiring-soon', 'restore filter focus after expiry edit');
   $('#link-status [value=all]').click();

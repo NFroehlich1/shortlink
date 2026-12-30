@@ -15,6 +15,7 @@ function describeFilter(value) {
 
 export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
   const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
+  const ownerDocument = library.ownerDocument;
   const find = selector => library.querySelector(selector);
   const filters = find('#link-status').children;
   const list = find('#links');
@@ -23,8 +24,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   const feedback = createPageFeedback(notice, more, load, listMessage, () => pages.paused);
   const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility,
     error => reportDisplayFailure('deadlines', error));
-  const dialog = adapters.dialog ?? document.querySelector('#manage');
-  const requests = createPageRequests(() => load(REFRESH), dialog, clock);
+  const dialog = adapters.dialog ?? ownerDocument.querySelector('#manage');
+  const requests = createPageRequests(() => load(REFRESH), dialog, clock, ownerDocument.defaultView);
   const records = new WeakMap();
   let filter;
   let pages;
@@ -53,13 +54,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     library.hidden = true;
   }
 
-  function selectStatus(value) {
+  function selectStatus(value, confirmation) {
     filter = describeFilter(value);
     find('#expiry-window').hidden = true;
     for (const button of filters) button.setAttribute('aria-pressed', button.value === value);
     deadlines.reset(filter);
     list.replaceChildren();
-    feedback.reset();
+    feedback.reset(confirmation);
     pages = new LinkPages();
     return load(INITIAL);
   }
@@ -71,6 +72,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     if (kind !== REFRESH || retry) feedback.loading();
     let stage = 'read';
     let outcome;
+    let appendedRows;
     try {
       if (request.throttled) {
         outcome = BLOCKED;
@@ -82,7 +84,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       if (!result || !request.readable()) return feedback.cancelLoading();
 
       stage = 'render';
-      applyPageResult(result, kind, clockOnly);
+      appendedRows = applyPageResult(result, kind, clockOnly);
       outcome = COMPLETE;
     } catch (error) {
       if (!request.current()) return;
@@ -90,7 +92,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       outcome = FAILED;
       handleReadFailure(error, request, before, clockOnly);
     } finally {
-      if (request.current()) finishLoad(request, outcome, restoreFocus);
+      if (request.current()) finishLoad(request, outcome, restoreFocus, appendedRows);
     }
   }
 
@@ -100,7 +102,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       deadlines.server.observe(timestamp, start, received);
     }
     if (clockOnly) feedback.clockChanged();
-    else display(result, kind);
+    else return display(result, kind);
   }
 
   function handleReadFailure(error, request, before, clockOnly) {
@@ -109,9 +111,9 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     else feedback.failed(request.kind, before, request.throttled);
   }
 
-  function finishLoad(request, outcome, restoreFocus) {
+  function finishLoad(request, outcome, restoreFocus, appendedRows) {
     try {
-      if (outcome === COMPLETE) deadlines.refresh();
+      if (outcome === COMPLETE) deadlines.refresh(appendedRows);
       else deadlines.advance();
     } catch (error) {
       return reportDisplayFailure('deadlines', error);
@@ -119,7 +121,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       more.disabled = false;
       if (request.current()) requests.finish(request, outcome, pages.paused);
     }
-    if (restoreFocus && document.activeElement === document.body) {
+    if (restoreFocus && ownerDocument.activeElement === ownerDocument.body) {
       if (more.hidden) focusFilter();
       else more.focus();
     }
@@ -144,11 +146,13 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       hint.hidden = false;
     }
     const { links, next } = result;
-    if (kind === APPEND) list.append(...links.map(linkRow));
+    const appendedRows = kind === APPEND ? links.map(linkRow) : null;
+    if (appendedRows) list.append(...appendedRows);
     else render(list, links, records, linkRow, focusFilter);
     pages.commit(kind, result);
     if (!next && more.matches(':focus')) focusFilter();
     feedback.loaded(kind, next);
+    return appendedRows;
   }
 
   function focusFilter() {
@@ -170,7 +174,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function linkRow(item) {
     const { code, targetUrl, createdAt, expiresAt } = item;
-    const row = document.querySelector('#link-row').content.firstElementChild.cloneNode(true);
+    const row = ownerDocument.querySelector('#link-row').content.firstElementChild.cloneNode(true);
     bindRowActions(row, item);
     const short = row.querySelector('a');
     short.href = shortUrlFor(code);
@@ -219,21 +223,17 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
       },
       onUpdated(response) {
         const updated = validateListItem(response);
-        // A different tab may have renewed the link while this title was being edited.
-        if (action === 'title' && updated.expiresAt !== item.expiresAt && filter.value !== 'all') {
+        const expiryEdit = action === 'expiry';
+        const message = expiryEdit ? expiryConfirmation(updated) : titleConfirmation(updated);
+        if (expiryEdit) onExpiryChanged(updated);
+        // Another tab may have renewed a link while its title was being edited.
+        const changedMembership = !expiryEdit && filter.value !== 'all' && updated.expiresAt !== item.expiresAt;
+        const reloadExpiry = expiryEdit && (row.hidden || !row.isConnected || filter.reloadAfterExpiryEdit);
+        if (changedMembership || reloadExpiry) {
           queueMicrotask(focusFilter);
-          return selectStatus(filter.value);
+          return selectStatus(filter.value, message);
         }
-        if (action === 'expiry') {
-          onExpiryChanged(updated);
-          if (!row.isConnected || row.hidden || filter.reloadAfterExpiryEdit) {
-            queueMicrotask(focusFilter);
-            return selectStatus(filter.value);
-          }
-          feedback.show(updated.expiresAt ? 'Expiry updated.' : 'This link no longer expires.', 'success');
-        } else {
-          feedback.show(updated.title ? 'Title saved.' : 'Title removed.', 'success');
-        }
+        feedback.show(message, 'success');
         const replacement = linkRow(updated);
         row.replaceWith(replacement);
         deadlines.refresh();
@@ -254,6 +254,14 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   return { show, hide };
+}
+
+function expiryConfirmation(link) {
+  return link.expiresAt ? 'Expiry updated.' : 'This link no longer expires.';
+}
+
+function titleConfirmation(link) {
+  return link.title ? 'Title saved.' : 'Title removed.';
 }
 
 // The code already matched. Compare only the fields used by the row and its actions.

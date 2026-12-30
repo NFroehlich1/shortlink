@@ -45,12 +45,13 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
       onFailure(error);
     }
   }, clock);
-  const pending = [];
+  const queues = new Set();
+  let lastUpdate = -Infinity;
   let filter;
 
   function reset(selection) {
     timer.stop();
-    pending.length = 0;
+    queues.clear();
     filter = selection;
   }
 
@@ -63,19 +64,18 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
     return true;
   }
 
-  function schedule(now) {
-    const next = pending.at(-1);
-    if (next) timer.schedule(clock.Date.now() + (next.deadline - now));
-    else timer.stop();
-  }
-
-  // Rebuild after edits or a new time sample, which can reverse a previous expiry.
-  function refresh() {
+  // An append only needs to sort its own deadlines. A backward clock correction
+  // can resurrect expired rows and requires rebuilding all queues.
+  function refresh(appendedRows) {
     const now = server.estimate(clock.performance.now());
-    pending.length = 0;
+    const incremental = appendedRows && now >= lastUpdate;
+    if (!incremental) queues.clear();
+    const rows = incremental ? appendedRows : list.querySelectorAll('[data-expires]');
+    const pending = [];
     const windowMillis = filter.soon ? linkSettings().windowMillis : Infinity;
     let changed = false;
-    for (const row of list.querySelectorAll('[data-expires]')) {
+    for (const row of rows) {
+      if (!row.dataset.expires) continue;
       const deadline = Date.parse(row.dataset.expires);
       const expired = deadline <= now;
       // A backward correction can put a retained row before the start of its window.
@@ -84,21 +84,24 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
       if (!expired) pending.push({ row, deadline, expired: true });
       if (update(row, expired, entersAt > now)) changed = true;
     }
-    pending.sort((a, b) => b.deadline - a.deadline);
-    if (changed) onVisibilityChange();
-    schedule(now);
+    if (pending.length) queues.add(pending.sort((a, b) => b.deadline - a.deadline));
+    advance(now, changed);
   }
 
-  // Timer ticks touch only rows that are due, even on a long list.
-  function advance() {
-    const now = server.estimate(clock.performance.now());
-    let changed = false;
-    while (pending.length && pending.at(-1).deadline <= now) {
-      const { row, expired } = pending.pop();
-      if (update(row, expired)) changed = true;
+  // One timer serves all pages. Only due entries touch their DOM nodes.
+  function advance(now = server.estimate(clock.performance.now()), changed = false) {
+    lastUpdate = now;
+    let next = Infinity;
+    for (const pending of queues) {
+      while (pending.length && pending.at(-1).deadline <= now) {
+        const { row, expired } = pending.pop();
+        if (update(row, expired)) changed = true;
+      }
+      if (pending.length) next = Math.min(next, pending.at(-1).deadline);
+      else queues.delete(pending);
     }
     if (changed) onVisibilityChange();
-    schedule(now);
+    timer.schedule(clock.Date.now() + (next - now));
   }
 
   return { server, refresh, advance, reset };

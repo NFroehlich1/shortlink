@@ -201,6 +201,7 @@ function testLongRetryAfter(seconds, retryAfter) {
   requests.cancel();
 }
 
+testLongRetryAfter(300, '');
 testLongRetryAfter(300, '1.5');
 testLongRetryAfter(600, '600');
 testLongRetryAfter(600, 'Thu, 01 Jan 2026 00:10:00 GMT');
@@ -236,7 +237,7 @@ async function testWakeDuringEdit() {
   check(confirmations === 1, 'dialog close alone confirms sleep');
   await view.dispatch('focus');
   check(confirmations === 1, 'focus after close does not repeat confirmation');
-  advance(59_999);
+  advance(60_999);
   check(!reads, 'dialog close respects the remaining server cooldown');
   advance(1);
   check(reads === 1, 'refresh at the confirmed deadline');
@@ -275,17 +276,9 @@ await testWakeDuringEdit();
 await testWakeAfterFailure(false);
 await testWakeAfterFailure(true);
 
-async function testRequests() {
+function testRequestOwnership() {
   const { clock, advance } = createTestClock();
-  const dialog = new TestEvents();
-  const view = focusedView();
-  let reads = 0;
-  let serverTime = Date.UTC(2026, 0, 1);
-  const limitedResponse = () => new Response(null, {
-    status: 429, headers: { Date: new Date(serverTime).toUTCString(), 'Retry-After': '300' }
-  });
-  let readTime = async () => serverTime;
-  const requests = createPageRequests(() => reads++, dialog, clock, view, () => readTime());
+  const requests = createPageRequests(() => {}, new TestEvents(), clock, focusedView());
   const expired = requests.begin(APPEND);
   expired.pageSignal();
   advance(requestTimeoutMillis);
@@ -296,33 +289,61 @@ async function testRequests() {
   check(pending.aborted, 'append cancels refresh');
   requests.finish(superseded, FAILED);
   check(append.readable(), 'late completion keeps the newer request');
-  requests.finish(append, FAILED);
+  requests.cancel();
+}
+
+function testAppendRecovery() {
+  const { clock, advance } = createTestClock();
+  let reads = 0;
+  const requests = createPageRequests(() => reads++, new TestEvents(), clock, focusedView());
+  requests.finish(requests.begin(APPEND), FAILED);
   advance(10_000);
   requests.finish(requests.begin(APPEND), COMPLETE);
   advance(49_999);
   check(!reads, 'successful retry keeps recovery delay');
   advance(1);
   check(reads === 1, 'refresh at deadline');
-  const refresh = requests.begin(REFRESH);
-  requests.throttle(refresh, new Response(null, { headers: { 'Retry-After': '9'.repeat(400) } }));
-  requests.finish(refresh, FAILED);
-  advance(299_000);
-  const blocked = requests.begin(APPEND);
-  check(blocked.throttled, 'blocked click');
-  requests.finish(blocked, BLOCKED);
-  advance(1_000);
-  check(reads === 2, 'bounded cooldown');
-  clock.sleep(serverTime + 120_000);
-  const noDate = requests.begin(REFRESH);
-  const headers = { 'Retry-After': new Date(serverTime + 60_000).toUTCString() };
-  requests.throttle(noDate, new Response(null, { status: 429, headers }));
+  requests.cancel();
+}
+
+function testMissingHeader() {
+  const { clock, advance } = createTestClock();
+  const cooldown = createCooldown(clock.performance.now, () => 0, async () => NaN);
+  const response = new Response(null, { status: 429 });
+  cooldown.throttle({}, response);
+  check(cooldown.remaining() === 2_000, 'absent Retry-After starts at two seconds');
+  advance(2_000);
+  cooldown.throttle({}, response);
+  check(cooldown.remaining() === 4_000, 'repeated throttling doubles the penalty');
+}
+
+function testMissingServerDate() {
+  const { clock, advance } = createTestClock();
+  const requests = createPageRequests(() => {}, new TestEvents(), clock, focusedView());
+  const headers = { 'Retry-After': 'Thu, 01 Jan 2026 00:01:00 GMT' };
+  requests.throttle(requests.begin(REFRESH), new Response(null, { status: 429, headers }));
   advance(299_999);
-  check(requests.begin(APPEND).throttled, 'absolute delay without server date uses the bounded maximum');
+  check(requests.begin(APPEND).throttled, 'absolute delay without Date requires five minutes');
   advance(1);
-  const limited = requests.begin(REFRESH);
-  check(!limited.throttled, 'conservative delay is bounded');
-  requests.throttle(limited, limitedResponse());
-  requests.finish(limited, FAILED);
+  check(!requests.begin(REFRESH).throttled, 'fallback ends after five minutes');
+  requests.cancel();
+}
+
+function throttledView(readTime) {
+  const { clock, advance } = createTestClock();
+  const view = focusedView();
+  let reads = 0;
+  const requests = createPageRequests(() => reads++, new TestEvents(), clock, view, readTime);
+  const headers = { Date: 'Thu, 01 Jan 2026 00:00:00 GMT', 'Retry-After': '300' };
+  const request = requests.begin(REFRESH);
+  requests.throttle(request, new Response(null, { status: 429, headers }));
+  requests.finish(request, FAILED);
+  return { clock, advance, view, requests, reads: () => reads };
+}
+
+async function testClockAdjustment() {
+  let serverTime = Date.UTC(2026, 0, 1);
+  const { clock, advance, view, requests, reads } = throttledView(async () => serverTime);
   clock.sleep(360_000);
   await view.dispatch('focus');
   const premature = requests.begin(APPEND);
@@ -331,52 +352,74 @@ async function testRequests() {
   clock.sleep(240_000);
   serverTime += 240_000;
   await view.dispatch('focus');
-  advance(59_999);
-  check(reads === 2, 'remaining cooldown after sleep');
+  advance(60_999);
+  check(!reads(), 'allow for the full uncertainty of a whole-second HTTP Date');
   advance(1);
-  check(reads === 3, 'sleep counts toward cooldown');
-  const suspended = requests.begin(REFRESH);
-  requests.throttle(suspended, limitedResponse());
-  requests.finish(suspended, FAILED);
+  check(reads() === 1, 'sleep counts toward cooldown');
+  requests.cancel();
+}
+
+async function testSleepPastDeadline() {
+  const { clock, advance, view, requests, reads } = throttledView(async () => Date.UTC(2026, 0, 1) + 301_000);
   clock.sleep(301_000);
-  serverTime += 301_000;
   await view.document.dispatch('visibilitychange');
   await view.dispatch('focus');
   advance(0);
-  check(reads === 4, 'one refresh after sleeping through the whole cooldown');
-  const offline = requests.begin(REFRESH);
-  requests.throttle(offline, limitedResponse());
-  requests.finish(offline, FAILED);
-  readTime = async () => { throw new Error('offline'); };
+  check(reads() === 1, 'one refresh after sleeping through the whole cooldown');
+  requests.cancel();
+}
+
+async function testOfflineRecovery() {
+  let attempts = 0;
+  const { clock, advance, view, requests, reads } = throttledView(async () => {
+    attempts++;
+    throw new Error('offline');
+  });
   clock.sleep(301_000);
   await view.dispatch('focus');
-  let retries = 0;
-  readTime = async () => { retries++; return NaN; };
   for (const kind of [APPEND, INITIAL, REFRESH]) {
     const click = requests.begin(kind);
     check(click.throttled, 'blocked while confirmation retry is pending');
     requests.finish(click, BLOCKED);
   }
   advance(requestTimeoutMillis - 1);
-  check(!retries, 'blocked actions cannot advance the retry');
+  check(attempts === 1, 'blocked actions cannot advance the retry');
   advance(1);
   await Promise.resolve();
   await Promise.resolve();
-  check(retries === 1, 'one automatic confirmation retry without focus');
+  check(attempts === 2, 'one automatic confirmation retry without focus');
   advance(300_000 - requestTimeoutMillis - 1);
-  check(reads === 4 && retries === 1, 'failed confirmation keeps the monotonic deadline');
-  let resolveTime;
-  const late = new Promise(resolve => { resolveTime = resolve; });
-  readTime = () => late;
-  const pendingCheck = view.dispatch('focus');
-  requests.cancel();
-  resolveTime(serverTime + 301_000);
-  await pendingCheck;
+  check(!reads() && attempts === 2, 'failed confirmation keeps the monotonic deadline');
   advance(1);
+  check(reads() === 1, 'fallback deadline still fires');
+  requests.cancel();
+}
+
+async function testCancelledProbe() {
+  const deferred = Promise.withResolvers();
+  let started = false;
+  const { clock, advance, view, requests, reads } = throttledView(() => {
+    started = true;
+    return deferred.promise;
+  });
+  clock.sleep(301_000);
+  const pending = view.dispatch('focus');
+  check(started, 'confirmation started before the library closed');
+  requests.cancel();
+  deferred.resolve(Date.UTC(2026, 0, 1) + 301_000);
+  await pending;
   await view.dispatch('focus');
   await view.document.dispatch('visibilitychange');
   advance(300_000);
-  check(reads === 4, 'late confirmation cannot restart a closed library');
+  check(!reads(), 'late confirmation cannot restart a closed library');
 }
 
-await testRequests();
+testRequestOwnership();
+testAppendRecovery();
+testMissingHeader();
+testMissingServerDate();
+testLongRetryAfter(300, '9'.repeat(400));
+await testClockAdjustment();
+await testSleepPastDeadline();
+await testOfflineRecovery();
+await testCancelledProbe();

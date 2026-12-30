@@ -59,18 +59,23 @@ class ObservabilityIntegrationTest extends GoogleLoginTestSupport {
 	@Test
 	void recordsOnlyKnownFilterLabels() throws Exception {
 		var cookie = signInOwner();
-		assertThat(api.get("/api/links?status=expiring-soon", cookie).statusCode()).isEqualTo(200);
+		var filters = List.of("all", "active", "expired", "expiring-soon");
+		for (String filter : filters) {
+			assertThat(api.get("/api/links?status=" + filter, cookie).statusCode()).isEqualTo(200);
+		}
 		var rejected = api.get("/api/links?status=private-filter", cookie);
 		assertThat(rejected.statusCode()).isEqualTo(400);
 		assertThat(rejected.body()).doesNotContain("private-filter");
 		await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
 			checkCount("GET", "/api/links", "400", "INVALID_LINK_STATUS", 1);
-			var lookup = meters.get("shortlink.list").tag("filter", "expiring-soon").timer();
-			assertThat(meters.find("shortlink.list").timers())
-					.extracting(timer -> timer.getId().getTag("filter"))
-					.isNotEmpty().allMatch(tag -> List.of("all", "active", "expired", "expiring-soon").contains(tag));
-			assertThat(lookup.count()).isOne();
-			assertThat(lookup.totalTime(lookup.baseTimeUnit())).isPositive();
+			var timers = meters.find("shortlink.list").timers();
+			assertThat(timers).extracting(timer -> timer.getId().getTag("filter"))
+					.containsExactlyInAnyOrderElementsOf(filters);
+			assertThat(timers).allSatisfy(timer -> {
+				assertThat(timer.getId().getTags()).extracting(tag -> tag.getKey()).containsExactly("filter");
+				assertThat(timer.count()).isOne();
+				assertThat(timer.totalTime(timer.baseTimeUnit())).isPositive();
+			});
 		});
 		assertThat(management.get("/actuator/metrics/http.server.requests").body())
 				.contains("INVALID_LINK_STATUS").doesNotContain("private-filter");
