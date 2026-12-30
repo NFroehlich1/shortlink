@@ -54,13 +54,17 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     library.hidden = true;
   }
 
-  function selectStatus(value, confirmation) {
+  function selectStatus(value) {
     filter = describeFilter(value);
     find('#expiry-window').hidden = true;
     for (const button of filters) button.setAttribute('aria-pressed', button.value === value);
+    feedback.reset();
+    return reloadFilter();
+  }
+
+  function reloadFilter() {
     deadlines.reset(filter);
     list.replaceChildren();
-    feedback.reset(confirmation);
     pages = new LinkPages();
     return load(INITIAL);
   }
@@ -231,7 +235,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         const reloadExpiry = expiryEdit && (row.hidden || !row.isConnected || filter.reloadAfterExpiryEdit);
         if (changedMembership || reloadExpiry) {
           queueMicrotask(focusFilter);
-          return selectStatus(filter.value, message);
+          feedback.prepareReload(message);
+          return reloadFilter();
         }
         feedback.show(message, 'success');
         const replacement = linkRow(updated);

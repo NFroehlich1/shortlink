@@ -9,15 +9,19 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
   let clockWarning = '';
   let pendingConfirmation = '';
 
-  function reset(confirmation = '') {
-    // Reloading after a save is still the same filter. Retain its warning until the read succeeds.
-    pendingConfirmation = confirmation;
-    if (!confirmation) refreshWarning = '';
+  function reset() {
+    refreshWarning = '';
+    prepareReload('');
+    showFeedback(notice, '');
+  }
+
+  // Editing keeps the current filter's stale warning until its replacement page arrives.
+  function prepareReload(message) {
+    pendingConfirmation = message;
     initialError = appendError = clockWarning = '';
     more.hidden = true;
     more.disabled = false;
     more.onclick = null;
-    showFeedback(notice, '');
   }
 
   function loading() {
@@ -50,7 +54,7 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
 
   function retry(kind, before) {
     more.hidden = false;
-    more.textContent = 'Try again';
+    more.textContent = kind === APPEND ? 'Retry older links' : 'Try again';
     more.onclick = () => load(kind, before, { retry: true });
   }
 
@@ -63,7 +67,7 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
       refreshWarning = message + ' Results may be stale.';
       if (more.hidden) retry(kind, before);
     } else {
-      if (kind === APPEND) appendError = message;
+      appendError = throttled ? 'Too many requests for older links. Try later.' : 'Couldn’t load older links.';
       retry(kind, before);
     }
     show(message, 'error');
@@ -88,5 +92,5 @@ export function createPageFeedback(notice, more, load, listMessage, isPaused = (
     pendingConfirmation = '';
   }
 
-  return { reset, loading, cancelLoading, failed, clockChanged, loaded, show };
+  return { reset, prepareReload, loading, cancelLoading, failed, clockChanged, loaded, show };
 }

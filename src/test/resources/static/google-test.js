@@ -1,4 +1,4 @@
-import { check, until } from './browserAssertions.js';
+import { check, until, waitFor } from './browserAssertions.js';
 const $ = selector => document.querySelector(selector);
 const page = document.documentElement;
 const submit = $('#shorten [type=submit]');
@@ -37,18 +37,17 @@ async function testLinkLibrary() {
 }
 
 async function testOriginRetry() {
-  const { request } = await import('/core/http.js');
+  const { readServerTime } = await import('/features/links/pageRequests.js');
   window.fetch = (path, options) => {
+    check(path === '/' && options.method === 'HEAD', 'clock probe uses the home page');
     check(options.cache === 'no-store' && options.credentials === 'omit', 'clock probe bypasses cached responses');
     return realFetch(path, options);
   };
-  let home;
   try {
-    home = await request('/', { method: 'HEAD' });
+    check(Number.isFinite(await readServerTime()), 'server clock available after sleep');
   } finally {
     window.fetch = realFetch;
   }
-  check(home.ok && Number.isFinite(Date.parse(home.headers.get('Date'))), 'server clock available after sleep');
   // A separate module instance starts with an empty origin cache.
   const api = await import('/features/links/linkApi.js?cold');
   const calls = [];
@@ -129,12 +128,14 @@ async function testStatusFilters() {
   const delayed = Promise.withResolvers();
   const started = Promise.withResolvers();
   try {
-    window.fetch = () => {
+    const expectedPath = '/api/links?status=expired';
+    window.fetch = (path, options) => {
+      if (path !== expectedPath) return realFetch(path, options);
       started.resolve();
       return delayed.promise;
     };
     select('expired').click();
-    await started.promise;
+    await waitFor(started.promise, expectedPath);
   } finally {
     window.fetch = realFetch;
   }

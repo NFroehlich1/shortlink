@@ -58,8 +58,9 @@ export class LinkPages {
 }
 
 // A static HEAD request avoids spending the owner's API quota to check time after sleep.
-async function readServerTime() {
-  const response = await request('/', { method: 'HEAD' });
+export async function readServerTime() {
+  // A cached Date cannot confirm elapsed sleep, even if other requests may use the cache.
+  const response = await request('/', { method: 'HEAD', cache: 'no-store' });
   return response.ok ? httpDateMillis(response.headers.get('Date')) : NaN;
 }
 

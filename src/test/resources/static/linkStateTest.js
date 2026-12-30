@@ -68,12 +68,16 @@ function testRefreshWarnings() {
   check(original && notice.textContent === original && !more.hidden, 'initial failure survives a clock update');
   feedback.loaded(REFRESH, null);
   check(!notice.textContent, 'successful first page clears initial failure');
-  feedback.failed(REFRESH, null, true);
+  feedback.failed(REFRESH, null, false);
   feedback.loaded(APPEND, 'next');
   check(notice.textContent.includes('stale'), 'append preserves warning');
   feedback.failed(APPEND, 'next', false);
+  check(notice.textContent === 'Couldn’t load your links. Results may be stale. Couldn’t load older links.',
+    'distinguish failed refresh and append');
+  check(more.textContent === 'Retry older links', 'identify the retry target');
   feedback.loaded(REFRESH, 'moved');
-  check(!notice.textContent.includes('stale') && more.textContent === 'Try again', 'only refresh recovered');
+  check(notice.textContent === 'Couldn’t load older links.' && more.textContent === 'Retry older links',
+    'only refresh recovered');
   feedback.loaded(APPEND, null);
   check(!notice.textContent && more.hidden, 'append recovered');
 }

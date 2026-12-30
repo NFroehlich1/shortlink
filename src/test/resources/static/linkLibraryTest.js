@@ -1,9 +1,12 @@
-import { check, until } from './browserAssertions.js';
+import { check, until, waitFor } from './browserAssertions.js';
 import { requestTimeoutMillis } from '/core/http.js';
 import { createLinkLibrary } from '/features/links/links.js';
 import { createTestClock } from './linkStateTest.js';
 
 async function checkWaitFailures() {
+  const neverStarted = Promise.withResolvers();
+  const missing = await waitFor(neverStarted.promise, 'expired filter request', 1).catch(error => error);
+  check(missing.message.includes('expired filter request'), 'identify a missing request on timeout');
   const root = document.createElement('div');
   const timeout = await until(() => false, root, 1).catch(error => error);
   check(timeout.message.includes('Timed out') && !document.documentElement.dataset.waiting, 'timeout cleanup');
@@ -357,7 +360,7 @@ async function checkSlowPagesAndSleep({ api, time, ui, showTwoPages, link, unava
   api.data[59].title = 'Last edited';
   await ui.refresh();
   check(rows[59].textContent.includes('Last edited'), 'three slow pages');
-  check(rows.length === 60 && api.reads === 3 && more.textContent === 'Try again', 'failed fourth page');
+  check(rows.length === 60 && api.reads === 3 && more.textContent === 'Retry older links', 'failed fourth page');
   api.data[60] = link('last');
   await more.onclick();
   check(rows.length === 80 && notice.textContent.includes('paused'), 'bounded refresh');
@@ -385,7 +388,7 @@ async function checkSlowPagesAndSleep({ api, time, ui, showTwoPages, link, unava
   const message = notice.textContent;
   check(notice.dataset.state === 'error' && wait(ui.refresh) === 60_000, 'backoff after failed fifth page');
   await ui.refresh();
-  check(notice.textContent === message && more.textContent === 'Try again', 'clock check preserves append error');
+  check(notice.textContent === message && more.textContent === 'Retry older links', 'clock check preserves append error');
   api.failure = null;
   await more.onclick();
   check(rows.length === 81 && notice.textContent.includes('paused'), 'retry fifth page');
@@ -428,6 +431,10 @@ async function checkAppendAfterStaleRefresh({ api, ui, select, batch, unavailabl
   await select('all');
   api.interrupt = () => unavailable;
   await ui.refresh();
+  await more.onclick();
+  check(notice.textContent.includes('stale') && notice.textContent.includes('Couldn’t load older links.'),
+    'refresh warning and failed append both visible');
+  check(more.textContent === 'Retry older links' && !more.disabled, 'retry targets the missing page');
   api.interrupt = null;
   const append = more.onclick();
   check(notice.textContent.includes('stale'), 'keep stale warning during append');
@@ -560,7 +567,7 @@ async function checkDuplicatePage({ api, ui, select, batch }) {
   const first = rows[0];
   api.interrupt = () => Response.json({ links: [api.data[0]], serverTimeMillis: api.epoch + 300_000 });
   await more.onclick();
-  check(rows.length === 20 && rows[0] === first && more.textContent === 'Try again', 'duplicate keeps cursor');
+  check(rows.length === 20 && rows[0] === first && more.textContent === 'Retry older links', 'duplicate keeps cursor');
   check(!find('.copy').disabled, 'rejected page cannot advance displayed deadlines');
   api.interrupt = null;
   await more.onclick();
