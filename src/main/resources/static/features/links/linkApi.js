@@ -92,7 +92,7 @@ export async function readLinkPage(response, before, status) {
   const timestamp = legacyPage ? httpDateMillis(response.headers.get('Date')) : page.serverTimeMillis;
   const precisionMillis = legacyPage ? httpDatePrecisionMillis : 1;
   if (!Number.isSafeInteger(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) throw new PageReadError();
-  return { links, next: page.next, timestamp, precisionMillis };
+  return { links, next: page.next, sample: { timestamp, precisionMillis } };
 }
 
 export function updateLink(code, action, value) {

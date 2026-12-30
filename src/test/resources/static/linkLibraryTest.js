@@ -60,6 +60,7 @@ export async function testFilterClock() {
   const scenarios = [
     checkFilterTransitions,
     checkAppendedDeadlines,
+    checkInterleavedDeadlines,
     checkExpiryReloadFeedback,
     checkRequestedFilters,
     checkAsymmetricDelay,
@@ -291,6 +292,30 @@ async function checkAppendedDeadlines({ api, time, ui, select, batch, link }) {
   check(rows[20].hidden && !rows[0].hidden, 'new earliest deadline takes precedence');
   time.advance(5_000);
   check(rows[0].hidden, 'original deadline still fires');
+}
+
+async function checkInterleavedDeadlines({ api, time, ui, select, batch, deadline }) {
+  api.outboundMillis = api.inboundMillis = 0;
+  api.data = batch(100, 10_000);
+  // Different page heads, a tie across pages and a second deadline in each page.
+  const firstDeadlines = [400, 200, 500, 100, 200];
+  firstDeadlines.forEach((delay, page) => {
+    api.data[page * 20].expiresAt = deadline(delay);
+    api.data[page * 20 + 1].expiresAt = deadline(delay + 50);
+  });
+  await select('active');
+  for (let page = 1; page < firstDeadlines.length; page++) await ui.more.onclick();
+  for (let elapsed = 50; elapsed <= 550; elapsed += 50) {
+    time.advance(50);
+    firstDeadlines.forEach((delay, page) => {
+      const where = ' page ' + (page + 1) + ' at ' + elapsed + ' ms';
+      check(ui.rows[page * 20].hidden === (elapsed >= delay), 'first expiry' + where);
+      check(ui.rows[page * 20 + 1].hidden === (elapsed >= delay + 50), 'second expiry' + where);
+    });
+  }
+  time.advance(9_450);
+  check(!ui.list.querySelector('li:not([hidden])'), 'drain all pages sharing the last deadline');
+  check(api.reads === 5, 'deadline updates never fetch another page');
 }
 
 async function checkExpiryReloadFeedback({ api, ui, select, link, unavailable }) {

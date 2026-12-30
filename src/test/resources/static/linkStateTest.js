@@ -7,25 +7,35 @@ const { createPageFeedback } = await import(root + 'features/links/pageFeedback.
 const { ServerClock } = await import(root + 'features/links/linkDeadlines.js');
 const { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createCooldown, createPageRequests } = await import(root + 'features/links/pageRequests.js');
 
+function databaseSample(timestamp, start, received) {
+  return { timestamp, start, received, precisionMillis: 1 };
+}
+
 function testServerClock() {
   const server = new ServerClock();
-  server.observe(7_000, 0, 6_000);
+  server.observe(databaseSample(7_000, 0, 6_000));
   check(server.estimate(6_000) === 10_000, 'first clock estimate');
-  server.observe(7_100, 6_000, 6_200);
+  server.observe(databaseSample(7_100, 6_000, 6_200));
   check(server.estimate(6_200) === 7_250, 'narrow offset bounds');
-  server.observe(12_000, 6_200, 12_200);
+  server.observe(databaseSample(12_000, 6_200, 12_200));
   check(server.estimate(12_200) === 13_250, 'reject wider bounds');
-  server.observe(90_100, 12_200, 12_400);
-  server.observe(40_000, 12_000, 12_600);
+  server.observe(databaseSample(90_100, 12_200, 12_400));
+  server.observe(databaseSample(40_000, 12_000, 12_600));
   check(server.estimate(12_600) === 90_400, 'ignore late response');
-  server.observe(40_000, 12_600, 12_800);
+  server.observe(databaseSample(40_000, 12_600, 12_800));
   check(server.estimate(12_800) === 40_100, 'allow clock correction');
 
+  const legacy = new ServerClock();
+  legacy.observe({ timestamp: 1_000, start: 0, received: 0, precisionMillis: 1_000 });
+  check(legacy.estimate(0) === 1_500, 'HTTP Date spans a full second');
+  legacy.observe(databaseSample(1_200, 1, 1));
+  check(legacy.estimate(1) === 1_200, 'database precision narrows the legacy interval');
+
   const fractional = new ServerClock();
-  fractional.observe(1_000, 0, 0.25);
-  fractional.observe(1_001, 0.5, 0.75);
+  fractional.observe(databaseSample(1_000, 0, 0.25));
+  fractional.observe(databaseSample(1_001, 0.5, 0.75));
   check(fractional.estimate(1.5) === 1_002, 'intersect the full millisecond intervals');
-  fractional.observe(999, 1.5, 1.5);
+  fractional.observe(databaseSample(999, 1.5, 1.5));
   check(fractional.estimate(1.5) === 999, 'a disjoint interval corrects the clock');
 }
 
@@ -84,6 +94,9 @@ testServerClock();
 await testUniqueRows();
 testRefreshWarnings();
 
+// All current scenarios need only a handful of callbacks per simulated time step.
+const maxCallbacksPerAdvance = 1_000;
+
 export function createTestClock() {
   let now = 0;
   let wall = 0;
@@ -106,21 +119,79 @@ export function createTestClock() {
     check(matches.length === 1, 'expected one pending timer for this callback');
     return matches[0].due - now;
   };
-  function advance(ms) {
-    const pending = [];
+  function* dueCallbacks(ms) {
     const end = now + ms;
+    let executed = 0;
     while (timers.size) {
       const [id, { run, due }] = [...timers].sort((a, b) => a[1].due - b[1].due)[0];
       if (due > end) break;
+      if (executed >= maxCallbacksPerAdvance) {
+        throw new Error('Timer limit after ' + executed + ' callbacks at ' + now +
+          ' ms, pending: ' + timers.size + ', next: ' + (run.name || id) + ' at ' + due + ' ms');
+      }
+      executed++;
       timers.delete(id);
       now = Math.max(now, due);
+      yield run;
+    }
+    now = Math.max(now, end);
+  }
+
+  // Synchronous work such as simulated network transit must finish before returning.
+  function advance(ms) {
+    const pending = [];
+    for (const run of dueCallbacks(ms)) {
       const result = run();
       if (result instanceof Promise) pending.push(result);
     }
-    now = Math.max(now, end);
     return pending;
   }
-  return { clock, timers, callbacks, wait, advance };
+
+  // Yield a real task so even chained promise reactions finish before the next timer.
+  async function advanceAsync(ms) {
+    const pending = [];
+    for (const run of dueCallbacks(ms)) {
+      // Attach immediately, but let later timers run before awaiting their dependents.
+      const result = run();
+      if (result instanceof Promise) pending.push(Promise.allSettled([result]));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    for (const completion of pending) {
+      const [result] = await waitFor(completion, 'timer callback at ' + now + ' ms');
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
+  return { clock, timers, callbacks, wait, advance, advanceAsync };
+}
+
+async function testTimerTasks() {
+  const { clock, advanceAsync } = createTestClock();
+  let fired = false;
+  clock.setTimeout(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    clock.clearTimeout(second);
+  }, 1);
+  const second = clock.setTimeout(() => { fired = true; }, 1);
+  await advanceAsync(2);
+  check(!fired && clock.performance.now() === 2, 'microtasks can cancel the next due timer');
+
+  const failure = new Error('timer failure');
+  clock.setTimeout(async () => { throw failure; }, 0);
+  check(await advanceAsync(0).catch(error => error) === failure, 'propagate asynchronous timer failures');
+}
+
+function testRunawayTimer() {
+  const { clock, advance } = createTestClock();
+  function repeat() { clock.setTimeout(repeat, 0); }
+  clock.setTimeout(repeat, 12);
+  try {
+    advance(20);
+  } catch (error) {
+    check(error.message.includes('at 12 ms, pending: 1, next: repeat'), 'report runaway timer and simulated time');
+    return;
+  }
+  throw new Error('zero-delay loop did not fail');
 }
 
 function testIndependentTimers() {
@@ -139,6 +210,8 @@ function testIndependentTimers() {
 }
 
 testIndependentTimers();
+testRunawayTimer();
+await testTimerTasks();
 
 async function testCooldownConfirmation() {
   const { clock, advance } = createTestClock();
@@ -186,31 +259,32 @@ function focusedView() {
   return view;
 }
 
-function testLongRetryAfter(seconds, retryAfter) {
-  const { clock, advance, timers } = createTestClock();
+async function testLongRetryAfter(seconds, retryAfter) {
+  const label = 'Retry-After ' + (retryAfter || '(empty)') + ', expected ' + seconds + ' s: ';
+  const { clock, advanceAsync, timers } = createTestClock();
   let reads = 0;
   const requests = createPageRequests(() => reads++, new TestEvents(), clock, focusedView());
   const request = requests.begin(REFRESH);
   const headers = { Date: 'Thu, 01 Jan 2026 00:00:00 GMT', 'Retry-After': retryAfter };
   requests.throttle(request, new Response(null, { status: 429, headers }));
   requests.finish(request, FAILED);
-  check([...timers.values()].every(timer => timer.due <= 2_147_483_647), 'timer fits a browser delay');
-  advance(299_999);
+  check([...timers.values()].every(timer => timer.due <= 2_147_483_647), label + 'timer fits a browser delay');
+  await advanceAsync(299_999);
   const manual = requests.begin(APPEND);
-  check(manual.throttled, 'manual reads obey the same cooldown');
+  check(manual.throttled, label + 'manual reads obey the same cooldown');
   requests.finish(manual, BLOCKED);
-  advance(seconds * 1000 - 300_000);
-  check(!reads, 'no read before the full Retry-After delay');
-  advance(1);
-  check(reads === 1, 'exactly one read at the server deadline');
+  await advanceAsync(seconds * 1000 - 300_000);
+  check(!reads, label + 'no read before the full Retry-After delay');
+  await advanceAsync(1);
+  check(reads === 1, label + 'exactly one read at the server deadline');
   requests.cancel();
 }
 
-testLongRetryAfter(300, '');
-testLongRetryAfter(300, '1.5');
-testLongRetryAfter(600, '600');
-testLongRetryAfter(600, 'Thu, 01 Jan 2026 00:10:00 GMT');
-testLongRetryAfter(2_147_484, '2147484');
+await testLongRetryAfter(300, '');
+await testLongRetryAfter(300, '1.5');
+await testLongRetryAfter(600, '600');
+await testLongRetryAfter(600, 'Thu, 01 Jan 2026 00:10:00 GMT');
+await testLongRetryAfter(2_147_484, '2147484');
 
 async function testWakeDuringEdit() {
   const { clock, advance, timers } = createTestClock();
@@ -439,7 +513,7 @@ testAppendRecovery();
 testMissingHeader();
 for (const kind of [INITIAL, REFRESH, APPEND]) testThrottledRecovery(kind);
 testMissingServerDate();
-testLongRetryAfter(300, '9'.repeat(400));
+await testLongRetryAfter(300, '9'.repeat(400));
 await testClockAdjustment();
 await testSleepPastDeadline();
 await testOfflineRecovery();

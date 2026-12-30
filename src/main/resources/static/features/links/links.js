@@ -103,9 +103,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function applyPageResult(result, kind, clockOnly) {
     // Only a fully validated set of pages can change expiry times on the current list.
-    for (const { timestamp, start, received, precisionMillis } of result.samples) {
-      deadlines.server.observe(timestamp, start, received, precisionMillis);
-    }
+    for (const sample of result.samples) deadlines.server.observe(sample);
     if (clockOnly) feedback.clockChanged();
     else return display(result, kind);
   }
@@ -173,8 +171,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     const received = clock.performance.now();
     if (!request.current() || signal.aborted) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
-    const { links, next, timestamp, precisionMillis } = await readLinkPage(response, before, filter.value);
-    return { links, next, sample: { timestamp, start, received, precisionMillis } };
+    const { links, next, sample } = await readLinkPage(response, before, filter.value);
+    return { links, next, sample: { ...sample, start, received } };
   }
 
   function linkRow(item) {

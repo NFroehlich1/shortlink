@@ -10,15 +10,16 @@ export class ServerClock {
   #confirmed = -Infinity;
   #lastRequest = -Infinity;
 
-  observe(timestamp, sent, received, precisionMillis = 1) {
+  observe({ timestamp, start, received, precisionMillis }) {
+    if (!Number.isFinite(precisionMillis) || precisionMillis <= 0) throw new Error('Missing clock precision');
     if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
     // A later request can legitimately report an earlier database clock.
-    if (sent < this.#lastRequest) return;
-    this.#lastRequest = sent;
+    if (start < this.#lastRequest) return;
+    this.#lastRequest = start;
     this.#confirmed = timestamp;
     const lower = timestamp - received;
     // The database truncates to milliseconds. Legacy HTTP dates truncate to whole seconds.
-    const upper = timestamp + precisionMillis - sent;
+    const upper = timestamp + precisionMillis - start;
     if (lower >= this.#upper || upper <= this.#lower) {
       // Sleep or a clock correction invalidated the previous interval.
       this.#lower = lower;
@@ -45,7 +46,7 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
       onFailure(error);
     }
   }, clock);
-  const queues = new Set();
+  const queues = new PageDeadlines();
   let lastUpdate = -Infinity;
   let filter;
 
@@ -84,24 +85,19 @@ export function createLinkDeadlines(clock, list, focusFilter, onVisibilityChange
       if (!expired) pending.push({ row, deadline, expired: true });
       if (update(row, expired, entersAt > now)) changed = true;
     }
-    if (pending.length) queues.add(pending.sort((a, b) => b.deadline - a.deadline));
+    if (pending.length) queues.add(pending);
     advance(now, changed);
   }
 
   // One timer serves all pages. Only due entries touch their DOM nodes.
   function advance(now = server.estimate(clock.performance.now()), changed = false) {
     lastUpdate = now;
-    let next = Infinity;
-    for (const pending of queues) {
-      while (pending.length && pending.at(-1).deadline <= now) {
-        const { row, expired } = pending.pop();
-        if (update(row, expired)) changed = true;
-      }
-      if (pending.length) next = Math.min(next, pending.at(-1).deadline);
-      else queues.delete(pending);
+    while (queues.next <= now) {
+      const { row, expired } = queues.takeNext();
+      if (update(row, expired)) changed = true;
     }
     if (changed) onVisibilityChange();
-    timer.schedule(clock.Date.now() + (next - now));
+    timer.schedule(clock.Date.now() + (queues.next - now));
   }
 
   return { server, refresh, advance, reset };
@@ -115,4 +111,62 @@ function setExpired(row, expired) {
   else anchor.href = shortUrlFor(row.dataset.code);
   row.querySelector('.copy').disabled = row.querySelector('.qr').disabled = expired;
   row.querySelector('.expiry span').textContent = expired ? 'Expired · Renew' : 'Expires ' + dateLabel(row.dataset.expires);
+}
+
+// Each page keeps its earliest event at the end for constant-time removal.
+// A min-heap of pages lets a timer inspect just the next deadline.
+class PageDeadlines {
+  #pages = [];
+
+  clear() {
+    this.#pages.length = 0;
+  }
+
+  get next() {
+    return this.#deadline(0);
+  }
+
+  #deadline(index) {
+    return this.#pages[index]?.at(-1).deadline ?? Infinity;
+  }
+
+  add(events) {
+    events.sort((a, b) => b.deadline - a.deadline);
+    const first = events.at(-1).deadline;
+    let index = this.#pages.length;
+    while (index > 0) {
+      const parent = Math.floor((index - 1) / 2);
+      if (this.#deadline(parent) <= first) break;
+      this.#pages[index] = this.#pages[parent];
+      index = parent;
+    }
+    this.#pages[index] = events;
+  }
+
+  takeNext() {
+    const page = this.#pages[0];
+    const event = page.pop();
+    if (!page.length) {
+      const last = this.#pages.pop();
+      if (!this.#pages.length) return event;
+      this.#pages[0] = last;
+    }
+    this.#restoreRoot();
+    return event;
+  }
+
+  #restoreRoot() {
+    const page = this.#pages[0];
+    const first = page.at(-1).deadline;
+    let index = 0;
+    while (index * 2 + 1 < this.#pages.length) {
+      const left = index * 2 + 1;
+      const right = left + 1;
+      const earlier = this.#deadline(right) < this.#deadline(left) ? right : left;
+      if (first <= this.#deadline(earlier)) break;
+      this.#pages[index] = this.#pages[earlier];
+      index = earlier;
+    }
+    this.#pages[index] = page;
+  }
 }
