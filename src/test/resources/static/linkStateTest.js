@@ -311,6 +311,21 @@ function testAppendRecovery() {
   requests.cancel();
 }
 
+function testThrottledRecovery(kind) {
+  const { clock, advance } = createTestClock();
+  let reads = 0;
+  const requests = createPageRequests(() => reads++, new TestEvents(), clock, focusedView());
+  requests.finish(requests.begin(INITIAL), COMPLETE);
+  const request = requests.begin(kind);
+  requests.throttle(request, new Response(null, { status: 429 }));
+  requests.finish(request, FAILED);
+  advance(1_999);
+  check(!reads, kind + ' respects the full cooldown');
+  advance(1);
+  check(reads === 1, kind + ' recovers at two seconds without the polling delay');
+  requests.cancel();
+}
+
 function testMissingHeader() {
   const { clock, advance } = createTestClock();
   const cooldown = createCooldown(clock.performance.now, () => 0, async () => NaN);
@@ -422,6 +437,7 @@ async function testCancelledProbe() {
 testRequestOwnership();
 testAppendRecovery();
 testMissingHeader();
+for (const kind of [INITIAL, REFRESH, APPEND]) testThrottledRecovery(kind);
 testMissingServerDate();
 testLongRetryAfter(300, '9'.repeat(400));
 await testClockAdjustment();

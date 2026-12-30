@@ -10,15 +10,15 @@ export class ServerClock {
   #confirmed = -Infinity;
   #lastRequest = -Infinity;
 
-  observe(timestamp, sent, received) {
+  observe(timestamp, sent, received, precisionMillis = 1) {
     if (!Number.isFinite(timestamp)) throw new Error('Missing server time');
     // A later request can legitimately report an earlier database clock.
     if (sent < this.#lastRequest) return;
     this.#lastRequest = sent;
     this.#confirmed = timestamp;
     const lower = timestamp - received;
-    // Unix milliseconds are truncated. The actual sample is in [timestamp, timestamp + 1).
-    const upper = timestamp + 1 - sent;
+    // The database truncates to milliseconds. Legacy HTTP dates truncate to whole seconds.
+    const upper = timestamp + precisionMillis - sent;
     if (lower >= this.#upper || upper <= this.#lower) {
       // Sleep or a clock correction invalidated the previous interval.
       this.#lower = lower;

@@ -48,6 +48,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function hide() {
     requests.cancel();
+    pages = null;
     deadlines.reset();
     list.replaceChildren();
     feedback.reset();
@@ -102,8 +103,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
 
   function applyPageResult(result, kind, clockOnly) {
     // Only a fully validated set of pages can change expiry times on the current list.
-    for (const { timestamp, start, received } of result.samples) {
-      deadlines.server.observe(timestamp, start, received);
+    for (const { timestamp, start, received, precisionMillis } of result.samples) {
+      deadlines.server.observe(timestamp, start, received, precisionMillis);
     }
     if (clockOnly) feedback.clockChanged();
     else return display(result, kind);
@@ -172,8 +173,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     const received = clock.performance.now();
     if (!request.current() || signal.aborted) return;
     if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
-    const { links, next, timestamp } = await readLinkPage(response, before, filter.value);
-    return { links, next, sample: { timestamp, start, received } };
+    const { links, next, timestamp, precisionMillis } = await readLinkPage(response, before, filter.value);
+    return { links, next, sample: { timestamp, start, received, precisionMillis } };
   }
 
   function linkRow(item) {
@@ -218,6 +219,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     actions.open(action, item, {
       renewing: row.classList.contains('expired'),
       onRemoved(message) {
+        if (!pages) return;
         row.remove();
         pages.remove(item.code);
         onDeleted(item.code);
@@ -226,6 +228,7 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
         deadlines.refresh();
       },
       onUpdated(response) {
+        if (!pages) return;
         const updated = validateListItem(response);
         const expiryEdit = action === 'expiry';
         const message = expiryEdit ? expiryConfirmation(updated) : titleConfirmation(updated);

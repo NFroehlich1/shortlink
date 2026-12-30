@@ -1,10 +1,8 @@
-import { request, requestTimeoutMillis } from '../../core/http.js';
+import { httpDateMillis, httpDatePrecisionMillis, request, requestTimeoutMillis } from '../../core/http.js';
 import { PageReadError } from './linkApi.js';
 
 const intervalMillis = 60_000;
 const invalidRetryFallbackMillis = 5 * intervalMillis;
-// HTTP Date has whole-second precision. Smaller clock differences cannot establish sleep.
-const httpDatePrecisionMillis = 1_000;
 const maxTimerMillis = 2_147_483_647;
 export const INITIAL = 'initial';
 export const APPEND = 'append';
@@ -62,12 +60,6 @@ export async function readServerTime() {
   // A cached Date cannot confirm elapsed sleep, even if other requests may use the cache.
   const response = await request('/', { method: 'HEAD', cache: 'no-store' });
   return response.ok ? httpDateMillis(response.headers.get('Date')) : NaN;
-}
-
-// Date.parse also accepts unrelated inputs such as "1.5" as calendar dates.
-function httpDateMillis(value) {
-  const millis = Date.parse(value);
-  return Number.isFinite(millis) && new Date(millis).toUTCString() === value ? millis : NaN;
 }
 
 function retryDelayMillis(retryAfter, serverDate) {
@@ -262,7 +254,9 @@ export function createPageRequests(refresh, dialog, clock, view = window, server
     clock.clearTimeout(timer);
     active = null;
     if (!outcome || (outcome === COMPLETE && slept(request.started))) return resume();
-    if (outcome !== BLOCKED) updateRefreshDeadline(request.kind, outcome);
+    // The cooldown already includes server delay and backoff. Do not add the ordinary poll interval.
+    if (request.throttled) refreshRemaining = () => 0;
+    else if (outcome !== BLOCKED) updateRefreshDeadline(request.kind, outcome);
     if (outcome === COMPLETE) return resumePolling(paused);
     listenForReturn(checkRecovery);
     schedule();

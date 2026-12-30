@@ -75,6 +75,8 @@ export async function testFilterClock() {
     checkTitleEditAtExpiry,
     checkRefreshDuringEdit,
     checkPausedWarning,
+    checkHideDuringEdit,
+    checkLegacyClock,
     checkTimestamps,
     checkDuplicatePage,
     checkPagingAfterFailure,
@@ -154,7 +156,7 @@ function createClockFixture() {
   }
 
   return {
-    api, ui, time: { clock, timers, callbacks, wait, advance },
+    api, ui, view, time: { clock, timers, callbacks, wait, advance },
     select, showTwoPages, deadline, link, batch, unavailable, close
   };
 }
@@ -561,6 +563,36 @@ async function checkPausedWarning({ api, ui, select, showTwoPages, unavailable }
     notice.textContent.includes('Reselect'), 'stale paused list explains recovery');
   await select('all');
   check(rows.length === 20 && !notice.textContent, 'reselection restores live updates');
+}
+
+async function checkHideDuringEdit({ api, ui, view, time, select, batch }) {
+  api.data = batch(21);
+  await select('all');
+  ui.find('.rename').click();
+  view.hide();
+  ui.pendingEdit.onUpdated(api.data[0]);
+  check(ui.library.hidden && !ui.rows.length && !time.timers.size, 'late edit cannot restore a hidden library');
+  ui.dialog.open = false;
+  view.show();
+  await until(() => !ui.more.disabled, ui.library);
+  await ui.more.onclick();
+  check(ui.rows.length === 21, 'reopening starts with a fresh set of page codes');
+}
+
+async function checkLegacyClock({ api, ui, time, select, link }) {
+  const headers = { Date: new Date(api.epoch).toUTCString() };
+  const links = [link('brief', 1_000)];
+  api.interrupt = () => Response.json({ links }, { headers });
+  await select('all');
+  time.advance(499);
+  check(!ui.find('.copy').disabled, 'legacy sample still active before its midpoint estimate expires');
+  time.advance(1);
+  check(ui.find('.copy').disabled, 'legacy sample accounts for one second of uncertainty');
+  await select('active');
+  check(!ui.rows.length && ui.notice.dataset.state === 'error', 'filtered pages require database time');
+  headers.Date = '2026';
+  await select('all');
+  check(!ui.rows.length && ui.notice.dataset.state === 'error', 'reject non-HTTP clock values');
 }
 
 async function checkTimestamps({ api, time, ui, select, link }) {

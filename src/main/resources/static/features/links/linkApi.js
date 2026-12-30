@@ -1,4 +1,4 @@
-import { request, readJson } from '../../core/http.js';
+import { httpDateMillis, httpDatePrecisionMillis, request, readJson } from '../../core/http.js';
 import { urlError } from '../../shared/webUrl.js';
 import { normalizeTimestamp, validateLink } from './linkValidation.js';
 
@@ -88,9 +88,11 @@ export async function readLinkPage(response, before, status) {
   if (!Array.isArray(page?.links) || page.links.length > linkSettings().linkPageSize) throw new PageReadError();
   if (page.next != null && (page.next === before || page.next !== page.links.at(-1)?.code)) throw new PageReadError();
   const links = page.links.map(validateListItem);
-  const timestamp = page.serverTimeMillis ?? (status === 'all' ? Date.parse(response.headers.get('Date')) : NaN);
+  const legacyPage = status === 'all' && page.serverTimeMillis === undefined;
+  const timestamp = legacyPage ? httpDateMillis(response.headers.get('Date')) : page.serverTimeMillis;
+  const precisionMillis = legacyPage ? httpDatePrecisionMillis : 1;
   if (!Number.isSafeInteger(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) throw new PageReadError();
-  return { links, next: page.next, timestamp };
+  return { links, next: page.next, timestamp, precisionMillis };
 }
 
 export function updateLink(code, action, value) {
