@@ -2,7 +2,6 @@ package com.example.shortener.link;
 
 import java.net.URI;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import com.example.shortener.config.ApiRoutes;
@@ -51,24 +50,38 @@ public class ShortLinkController {
 				.build();
 	}
 
+	record PublicLinkSettings(URI publicBaseUrl, int linkPageSize, long expiringSoonDays) {}
+
 	@GetMapping(ApiRoutes.CONFIG)
-	public Map<String, URI> config() {
-		return Map.of("publicBaseUrl", properties.publicBaseUrl());
+	PublicLinkSettings config() {
+		return new PublicLinkSettings(properties.publicBaseUrl(), PAGE_SIZE, LinkStatusFilter.EXPIRING_SOON_WINDOW.toDays());
 	}
 
-	record LinkPage(List<ShortLinkResponse> links, String next) {
-		static LinkPage from(List<ShortLink> rows) {
+	record LinkPage(List<ShortLinkResponse> links, String next, long serverTimeMillis) {
+		static LinkPage from(LinkSnapshot snapshot) {
+			var rows = snapshot.links();
 			boolean hasMore = rows.size() > PAGE_SIZE;
 			var links = rows.stream().limit(PAGE_SIZE).map(ShortLinkResponse::from).toList();
 			String next = hasMore ? links.getLast().code() : null;
-			return new LinkPage(links, next);
+			return new LinkPage(links, next, snapshot.checkedAt().toEpochMilli());
 		}
 	}
 
+	/**
+	 * Lists the signed-in owner's undeleted links, newest first. Each page evaluates
+	 * status at its own database time, returned as serverTimeMillis (Unix milliseconds).
+	 * Active includes permanent links and the expiring-soon subset, whose deadlines
+	 * are strictly in the future and at most 168 hours away. Expired includes the
+	 * exact deadline. Pass next as the exclusive before cursor with the same filter.
+	 * Restart without before to see newly matching links above the cursor.
+	 */
 	@GetMapping(ApiRoutes.LINKS)
-	ResponseEntity<LinkPage> listRecentLinks(HttpServletRequest request, @RequestParam(defaultValue = "") String before) {
+	ResponseEntity<LinkPage> listRecentLinks(HttpServletRequest request,
+			@RequestParam(defaultValue = "") String before, @RequestParam(required = false) String status) {
+		UUID owner = requireOwner(request);
+		var filter = LinkStatusFilter.parse(status);
 		// The extra row tells us whether another page exists.
-		var rows = service.listRecentLinks(requireOwner(request), before, PAGE_SIZE + 1);
+		var rows = service.listRecentLinks(owner, filter, before, PAGE_SIZE + 1);
 		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(LinkPage.from(rows));
 	}
 

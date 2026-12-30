@@ -32,8 +32,25 @@ export function normalizeTitle(value) {
   return title;
 }
 
+// The API serializes Java instants in UTC, sometimes with sub-millisecond precision.
+export function normalizeTimestamp(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
+  if (!match) return null;
+  const [, seconds, fraction = ''] = match;
+  const milliseconds = fraction.slice(0, 3).padEnd(3, '0');
+  const instant = seconds + '.' + milliseconds + 'Z';
+  const parsed = new Date(instant);
+  // Reject normalized invalid days such as February 30.
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === instant ? instant : null;
+}
+
 export function validateLink({ code, expiresAt }) {
-  if (!isValidCode(code) || (expiresAt != null && !Number.isFinite(Date.parse(expiresAt)))) {
-    throw new Error('Invalid short link');
-  }
+  if (!isValidCode(code)) throw new Error('Invalid short link');
+  if (expiresAt == null) return null;
+  const deadline = normalizeTimestamp(expiresAt);
+  if (!deadline) throw new Error('Invalid expiry');
+  // The database floors serverTimeMillis. Keep a later fractional deadline active through that millisecond.
+  const subMillis = expiresAt.slice(23, -1);
+  return /[1-9]/.test(subMillis) ? new Date(Date.parse(deadline) + 1).toISOString() : deadline;
 }

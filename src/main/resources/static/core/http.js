@@ -1,4 +1,4 @@
-const requestTimeoutMillis = 8_000;
+export const requestTimeoutMillis = 8_000;
 
 export function request(path, options = {}) {
   return fetch(path, {
@@ -10,6 +10,14 @@ export function request(path, options = {}) {
     signal: AbortSignal.timeout(requestTimeoutMillis),
     ...options
   });
+}
+
+export const httpDatePrecisionMillis = 1_000;
+
+// Date.parse also accepts unrelated inputs such as "1.5" as calendar dates.
+export function httpDateMillis(value) {
+  const millis = Date.parse(value);
+  return Number.isFinite(millis) && new Date(millis).toUTCString() === value ? millis : NaN;
 }
 
 export async function readJson(response, status, mediaType = 'application/json') {

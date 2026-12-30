@@ -104,6 +104,26 @@ class SecurityAlertsTest {
 	}
 
 	@Test
+	void onlyThrottlingTriggersAnAlert(CapturedOutput logs) {
+		var invalid = meters.timer("http.server.requests", "uri", "/api/links", "status", "400",
+				"error_code", "INVALID_LINK_STATUS");
+		int alertThreshold = 10;
+		for (int request = 0; request < alertThreshold; request++) invalid.record(Duration.ofMillis(1));
+		alerts.checkLastFiveMinutes();
+		assertThat(received).isEmpty();
+
+		recordResponses("429", alertThreshold - 1);
+		alerts.checkLastFiveMinutes();
+		assertThat(received).isEmpty();
+		assertThat(logs.getAll()).doesNotContain("FIRING");
+
+		recordResponses("429", 1);
+		alerts.checkLastFiveMinutes();
+		assertNotice("http_429", "FIRING", alertThreshold, alertThreshold);
+		assertThat(logs.getAll()).contains("http_429", "FIRING").doesNotContain("private-hook");
+	}
+
+	@Test
 	void retriesFailedDeliveryOncePerMinuteAndNeverFollowsRedirects(CapturedOutput logs) {
 		responses.add(503);
 		responses.add(307);

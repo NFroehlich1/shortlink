@@ -43,7 +43,19 @@ class ArchitectureTest {
 	@Test
 	void onlyTheServiceUsesTheRepository() {
 		assertThat(edges).filteredOn(e -> e.to.equals(REPOSITORY))
-				.extracting(Edge::from).containsOnly(LINK + "ShortLinkService");
+				.extracting(Edge::from).filteredOn(name -> !isGeneratedRepositoryHelper(name))
+				.containsOnly(LINK + "ShortLinkService");
+	}
+
+	// javac may generate a synthetic switch table. A handwritten nested class still counts.
+	private static boolean isGeneratedRepositoryHelper(String name) {
+		if (!name.startsWith(REPOSITORY + "$")) return false;
+		try {
+			var type = Class.forName(name, false, ArchitectureTest.class.getClassLoader());
+			return type.isSynthetic() && type.getNestHost().getName().equals(REPOSITORY);
+		} catch (ClassNotFoundException missing) {
+			throw new AssertionError("Cannot inspect repository dependency " + name, missing);
+		}
 	}
 
 	@Test
@@ -64,7 +76,7 @@ class ArchitectureTest {
 	@Test
 	void linkValuesStayIndependentOfFrameworks() {
 		var values = Set.of(LINK + "ShortCode", LINK + "LinkTitle", LINK + "LinkLifetime",
-				LINK + "LinkDraft", LINK + "ShortLink");
+				LINK + "LinkDraft", LINK + "ShortLink", LINK + "LinkStatusFilter");
 		assertThat(edges).filteredOn(e -> values.contains(e.from.split("\\$", 2)[0]))
 				.filteredOn(e -> !e.to.startsWith("java.") && !e.to.startsWith(ROOT))
 				.isEmpty();

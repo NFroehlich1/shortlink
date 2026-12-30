@@ -1,7 +1,6 @@
 package com.example.shortener.link;
 
 import java.net.URI;
-import java.util.List;
 import java.util.UUID;
 
 import com.example.shortener.config.MetricNames;
@@ -17,6 +16,7 @@ public class ShortLinkService {
 	private final TargetUrlValidator targetUrlValidator;
 	private final ShortCodeGenerator codeGenerator;
 	private final ShortLinkRepository repository;
+	private final MeterRegistry meters;
 	private final Counter codeCollisions;
 	private final RedirectLookups redirectLookups;
 
@@ -25,6 +25,7 @@ public class ShortLinkService {
 		this.targetUrlValidator = targetUrlValidator;
 		this.codeGenerator = codeGenerator;
 		this.repository = repository;
+		this.meters = meters;
 		codeCollisions = meters.counter(MetricNames.CODE_COLLISIONS);
 		redirectLookups = new RedirectLookups(repository::findTargetByCode, meters.counter(MetricNames.SHARED_LOOKUPS));
 	}
@@ -117,9 +118,10 @@ public class ShortLinkService {
 		return code;
 	}
 
-	List<ShortLink> listRecentLinks(UUID owner, String before, int limit) {
+	LinkSnapshot listRecentLinks(UUID owner, LinkStatusFilter filter, String before, int limit) {
 		ShortCode cursor = before.isEmpty() ? null : parseCodeForLookup(before);
-		return repository.findRecentLinks(owner, cursor, limit);
+		var timer = meters.timer(MetricNames.LIST_TIMER, "filter", filter.parameter());
+		return timer.record(() -> repository.findRecentLinks(owner, filter, cursor, limit));
 	}
 
 	// Invalid references must look like missing links. Alias creation reports syntax errors instead.

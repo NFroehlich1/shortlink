@@ -1,3 +1,4 @@
+import { check, until, waitFor } from './browserAssertions.js';
 const $ = selector => document.querySelector(selector);
 const page = document.documentElement;
 const submit = $('#shorten [type=submit]');
@@ -12,23 +13,6 @@ function enterAlias(value) {
   alias.dispatchEvent(new Event('input'));
 }
 
-async function until(test) {
-  if (test()) return;
-  page.dataset.waiting = test.toString().slice(6);
-  await new Promise(resolve => {
-    const observer = new MutationObserver(() => {
-      if (test()) {
-        observer.disconnect();
-        resolve();
-      }
-    });
-    observer.observe(document.body, { attributes: true, childList: true, subtree: true });
-  });
-  delete page.dataset.waiting;
-}
-function check(ok, reason) {
-  if (!ok) throw new Error(reason);
-}
 async function restore(path) {
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
   history.replaceState(null, '', path);
@@ -50,6 +34,146 @@ async function testLinkLibrary() {
   await until(() => $('#links').children.length >= 22);
   const codes = Array.from(document.querySelectorAll('#links a'), a => a.textContent);
   check(codes.length === new Set(codes).size && $('#more').hidden, 'no duplicates');
+}
+
+async function testPublicLinkSettings() {
+  const api = await import('/features/links/linkApi.js?server-settings');
+  await api.loadPublicOrigin();
+  const { linkPageSize, expiringSoonDays } = api.linkSettings();
+  check(linkPageSize === 20 && expiringSoonDays === 7, 'GET /api/config supplies a 20-link page and a seven-day window');
+}
+
+async function testOriginRetry() {
+  const { readServerTime } = await import('/features/links/pageRequests.js');
+  window.fetch = (path, options) => {
+    check(path === '/' && options.method === 'HEAD', 'clock probe uses the home page');
+    check(options.cache === 'no-store' && options.credentials === 'omit', 'clock probe bypasses cached responses');
+    return realFetch(path, options);
+  };
+  try {
+    check(Number.isFinite(await readServerTime()), 'server clock available after sleep');
+  } finally {
+    window.fetch = realFetch;
+  }
+  // A separate module instance starts with an empty origin cache.
+  const api = await import('/features/links/linkApi.js?cold');
+  const calls = [];
+  window.fetch = async (path, options) => {
+    if (path !== '/api/config' && path !== '/api/links') return realFetch(path, options);
+    calls.push(path);
+    if (calls.length === 1) return new Response(null, { status: 503 });
+    if (calls.length === 2) return new Response(null, { status: 429, headers: { 'Retry-After': '90' } });
+    if (path === '/api/config') {
+      const linkPageSize = calls.length === 3 ? 0 : 1;
+      return Response.json({ publicBaseUrl: 'https://example.org', linkPageSize, expiringSoonDays: 3 });
+    }
+    return Response.json({ links: [], serverTimeMillis: Date.now() });
+  };
+  try {
+    const failure = await api.listLinks().catch(error => error);
+    check(failure instanceof api.PageReadError, 'retry missing config');
+    const limited = await api.listLinks().catch(error => error);
+    check(limited.response?.status === 429 && limited.response.headers.get('Retry-After') === '90', 'origin cooldown');
+    const invalid = await api.listLinks().catch(error => error);
+    check(invalid instanceof api.PageReadError, 'invalid page limit can be retried');
+    let sentAfterConfig = false;
+    const response = await api.listLinks(null, 'all', undefined, () => {
+      sentAfterConfig = calls.length === 4 && calls.at(-1) === '/api/config';
+    });
+    check(sentAfterConfig, 'list timing starts after configuration');
+    const { expiringSoonDays, windowMillis } = api.linkSettings();
+    check(expiringSoonDays === 3 && windowMillis === 259_200_000, 'configured three-day window in days and milliseconds');
+    const link = { code: 'first', targetUrl: 'https://example.org', createdAt: new Date(), expiresAt: null };
+    const read = links => api.readLinkPage(Response.json({ links, serverTimeMillis: Date.now() }), null, 'all');
+    check((await read([link])).links.length === 1, 'accept configured page size');
+    const oversized = await read([link, { ...link, code: 'second' }]).catch(error => error);
+    check(oversized instanceof api.PageReadError, 'reject one row over configured page size');
+    check(response.ok && calls.join() === '/api/config,/api/config,/api/config,/api/config,/api/links', 'retry config before listing');
+  } finally {
+    window.fetch = realFetch;
+  }
+}
+
+// Relative luminance for the opaque sRGB colors returned by getComputedStyle.
+function contrast(first, second) {
+  function luminance(color) {
+    const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+    check(rgb, 'expected an opaque filter color');
+    const [red, green, blue] = rgb.slice(1).map(channel => {
+      const value = Number(channel) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  }
+  const a = luminance(first);
+  const b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+async function testStatusFilters() {
+  page.dataset.stage = 'link status filters';
+  const filters = $('#link-status');
+  const select = value => filters.querySelector('[value=' + value + ']');
+  const more = $('#more');
+  const notice = $('#library-message');
+  const rows = $('#links').children;
+  const active = select('active');
+  active.focus();
+  active.click();
+  await until(() => !more.hidden);
+  check(active.matches(':focus[aria-pressed=true]'), 'selected filter keeps focus');
+  const selected = getComputedStyle(active);
+  check(contrast(selected.color, selected.backgroundColor) >= 4.5, 'selected filter text contrast');
+  check(contrast(selected.outlineColor, getComputedStyle(filters).backgroundColor) >= 3, 'focus outline contrast');
+  check(active.matches(':focus-visible') && selected.outlineStyle === 'solid' && parseFloat(selected.outlineWidth) >= 2,
+    'keyboard focus has a visible outline');
+  check(!$('#expiry-window').checkVisibility(), 'window explanation is exclusive to expiring soon');
+  check(filters.scrollWidth <= filters.clientWidth && filters.getBoundingClientRect().right <= innerWidth, 'mobile fit');
+  check(rows.length === 20 && !$('#links .expired'), 'API and browser agree on page size');
+  more.focus();
+  more.click();
+  await until(() => rows.length > 20 && !more.disabled);
+  check(rows.length === 22 && !$('#links .expired') && more.hidden && active.matches(':focus'), 'last page');
+
+  const delayed = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const expectedPath = '/api/links?status=expired';
+  try {
+    window.fetch = (path, options) => {
+      if (path !== expectedPath) return realFetch(path, options);
+      started.resolve();
+      return delayed.promise;
+    };
+    select('expired').click();
+    await waitFor(started.promise, expectedPath);
+  } finally {
+    window.fetch = realFetch;
+  }
+  select('expiring-soon').click();
+  delayed.resolve(new Response(null, { status: 401 }));
+  await until(() => notice.dataset.state === 'empty');
+  check(!$('#sign-out').hidden, 'ignore stale 401');
+  check(!rows.length && notice.textContent.includes('No links match') && $('#expiry-window').checkVisibility(), 'window');
+
+  check($('#expiry-window').textContent.includes('next 7 days'), 'display the tested 168-hour expiry window');
+  try {
+    let failures = 0;
+    window.fetch = async (path, options) => {
+      if (path !== expectedPath) return realFetch(path, options);
+      failures++;
+      return new Response(null, { status: 503 });
+    };
+    select('expired').click();
+    const settings = await fetch('/api/config');
+    check(settings.ok && (await settings.json()).linkPageSize === 20, 'unrelated request survives list outage');
+    await until(() => notice.dataset.state === 'error');
+    check(failures === 1, 'only the expired list read failed');
+  } finally {
+    window.fetch = realFetch;
+  }
+  more.click();
+  await until(() => rows.length);
+  check(rows.length === 2 && !$('#links li:not(.expired)') && more.hidden, 'retry expired');
 }
 
 async function testDashboard() {
@@ -325,11 +449,21 @@ async function testRenameConflict(created, edit) {
 async function testExpiryEditAndTitleRemoval(created) {
   page.dataset.stage = 'expiry edit';
   const edit = $('#edit-title');
+  $('#link-status [value=expiring-soon]').click();
+  await until(() => $('#links').children.length === 1);
+  check($('#links a').pathname === created, 'two-day link is expiring soon');
+  $('#links .expiry').focus();
   $('#links .expiry').click();
   check($('#confirm').disabled, 'editing requires an explicit choice');
   $('#manage [value=never]').click();
   $('#confirm').click();
   await until(() => !$('#manage').open);
+  await until(() => $('#library-message').dataset.state === 'success');
+  check($('#library-message').textContent.includes('This link no longer expires.'), 'permanent expiry confirmed');
+  check(!$('#links').children.length, 'permanent link leaves expiring soon');
+  check(document.activeElement.value === 'expiring-soon', 'restore filter focus after expiry edit');
+  $('#link-status [value=all]').click();
+  await until(() => $('#links').children.length === 20);
   check($('#links .expiry').textContent.includes('No expiry'), 'expiry edit');
   check($('#links .rename span').textContent === 'Portfolio', 'expiry keeps title');
   $('#links .rename').click();
@@ -481,7 +615,12 @@ async function testSignOut() {
 }
 
 try {
+  await testPublicLinkSettings();
   await testLinkLibrary();
+  await testOriginRetry();
+  await testStatusFilters();
+  const { testFilterClock } = await import('./linkLibraryTest.js');
+  await testFilterClock();
   await testDashboard();
   await testLateDashboardResponse();
   await testSessionRestore();

@@ -2,7 +2,10 @@ package com.example.shortener.database;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -22,6 +25,12 @@ public class TestDatabase {
 			ALTER ROLE %s PASSWORD '%s';
 			ALTER ROLE %s PASSWORD '%s';
 			""".formatted(APPLICATION_USER, APPLICATION_PASSWORD, MIGRATION_USER, MIGRATION_PASSWORD);
+
+	// Match the application's PostgreSQL session lock when testing upgrades outside Spring.
+	static FluentConfiguration migrations(TestPostgres database) {
+		return Flyway.configure().dataSource(database.getJdbcUrl(), MIGRATION_USER, MIGRATION_PASSWORD)
+				.configuration(Map.of("flyway.postgresql.transactional.lock", "false"));
+	}
 
 	static TestPostgres emptyDatabase() throws Exception {
 		var compose = new YamlPropertiesFactoryBean();

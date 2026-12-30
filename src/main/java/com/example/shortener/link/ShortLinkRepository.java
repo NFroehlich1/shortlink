@@ -5,7 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.util.List;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -168,16 +168,40 @@ class ShortLinkRepository {
 				""".formatted(ACTIVE_LINK)).param("owner", owner).param("code", code.value()).query(Boolean.class).single();
 	}
 
-	List<ShortLink> findRecentLinks(UUID owner, ShortCode before, int limit) {
+	LinkSnapshot findRecentLinks(UUID owner, LinkStatusFilter filter, ShortCode before, int limit) {
 		return jdbc.sql("""
-				SELECT code, target_url, created_at, expires_at, title FROM short_links
-				WHERE owner_id = :owner AND deleted_at IS NULL AND (:before = '' OR (created_at, code) < (
-				    SELECT created_at, code FROM short_links WHERE code = :before AND owner_id = :owner
-				))
-				ORDER BY created_at DESC, code DESC LIMIT :limit
-				""")
+				SELECT * FROM (SELECT statement_timestamp() AS checked_at) clock
+				LEFT JOIN (
+				    SELECT code, target_url, created_at, expires_at, title FROM short_links
+				    WHERE owner_id = :owner AND %s AND (:before = '' OR (created_at, code) < (
+				        SELECT created_at, code FROM short_links WHERE code = :before AND owner_id = :owner
+				    ))
+				    ORDER BY created_at DESC, code DESC LIMIT :limit
+				) page ON true
+				ORDER BY created_at DESC, code DESC
+				""".formatted(statusCondition(filter)))
 				.param("owner", owner).param("before", before == null ? "" : before.value()).param("limit", limit)
-				.query(ShortLinkRepository::mapShortLink).list();
+				.param("windowHours", LinkStatusFilter.EXPIRING_SOON_WINDOW.toHours())
+				.query(row -> {
+					row.next(); // The clock row survives an empty page.
+					var checkedAt = row.getTimestamp("checked_at").toInstant();
+					var links = new ArrayList<ShortLink>();
+					do {
+						if (row.getString("code") != null) links.add(mapShortLink(row, 0));
+					} while (row.next());
+					return new LinkSnapshot(links, checkedAt);
+				});
+	}
+
+	private static String statusCondition(LinkStatusFilter filter) {
+		return switch (filter) {
+			case ALL -> "deleted_at IS NULL";
+			case ACTIVE -> ACTIVE_LINK;
+			// Use elapsed hours so a daylight-saving transition cannot shift the upper bound.
+			case EXPIRING_SOON -> "deleted_at IS NULL AND expires_at > statement_timestamp() "
+					+ "AND expires_at <= statement_timestamp() + :windowHours * INTERVAL '1 hour'";
+			case EXPIRED -> "deleted_at IS NULL AND expires_at <= statement_timestamp()";
+		};
 	}
 
 	private static ShortLink mapShortLink(ResultSet row, int rowNumber) throws SQLException {

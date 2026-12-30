@@ -4,6 +4,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.CoreErrorCode;
@@ -22,6 +25,7 @@ import com.example.shortener.IntegrationTestSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 @SpringBootTest
 class DatabaseRoleIntegrationTest extends IntegrationTestSupport {
@@ -44,8 +48,7 @@ class DatabaseRoleIntegrationTest extends IntegrationTestSupport {
 				administrator.execute(Files.readString(Path.of(TestDatabase.ROLE_SETUP)));
 				administrator.execute(TestDatabase.SET_TEST_PASSWORDS);
 			}
-			Flyway.configure().dataSource(original.getJdbcUrl(), TestDatabase.MIGRATION_USER, TestDatabase.MIGRATION_PASSWORD)
-					.load().migrate();
+			TestDatabase.migrations(original).load().migrate();
 			try (var connection = original.connectAsAdmin(); var administrator = connection.createStatement();
 					var link = administrator.executeQuery("""
 							SELECT target_url, google_sub FROM short_links
@@ -61,8 +64,7 @@ class DatabaseRoleIntegrationTest extends IntegrationTestSupport {
 	@Test
 	void upgradingASignedInAdminPreservesTheAccountAndRequiresAnExplicitOwnerForNewLinks() throws Exception {
 		try (var original = new TestDatabase().postgres()) {
-			var migrations = Flyway.configure().dataSource(original.getJdbcUrl(),
-					TestDatabase.MIGRATION_USER, TestDatabase.MIGRATION_PASSWORD);
+			var migrations = TestDatabase.migrations(original);
 			migrations.target("9").load().migrate();
 			try (var connection = original.connectAsAdmin(); var sql = connection.createStatement()) {
 				sql.execute("""
@@ -84,6 +86,43 @@ class DatabaseRoleIntegrationTest extends IntegrationTestSupport {
 						INSERT INTO short_links (code, target_url) VALUES ('Missing', 'https://example.org/another')
 						""")).isInstanceOfSatisfying(SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("23502"));
 			}
+		}
+	}
+
+	@Test
+	void expiryIndexBuildAllowsAnotherWriterToCommit() throws Exception {
+		try (var database = new TestDatabase().postgres();
+				var executor = Executors.newVirtualThreadPerTaskExecutor();
+				var blocker = database.connectAsAdmin()) {
+			TestDatabase.migrations(database).target("10").load().migrate();
+			var admin = new JdbcTemplate(database.adminDataSource());
+			// Hold the build at its first writer barrier, even on an empty database.
+			blocker.setAutoCommit(false);
+			try (var lock = blocker.createStatement()) {
+				lock.execute("LOCK TABLE short_links IN ROW EXCLUSIVE MODE");
+				var migration = executor.submit(() -> TestDatabase.migrations(database).target("11").load().migrate());
+				await().atMost(Duration.ofSeconds(10)).until(() -> admin.queryForObject("""
+						SELECT EXISTS (SELECT FROM pg_stat_progress_create_index
+						    WHERE relid = 'short_links'::regclass AND command = 'CREATE INDEX CONCURRENTLY')
+						""", Boolean.class));
+
+				try (var writer = database.connectAsAdmin(); var sql = writer.createStatement()) {
+					sql.execute("SET ROLE shortener_app");
+					sql.execute("SET lock_timeout = '2s'");
+					assertThat(sql.executeUpdate("""
+							INSERT INTO short_links (owner_id, code, target_url, expires_at)
+							SELECT id, 'During11', 'https://example.org/', now() + interval '1 hour' FROM users
+							""")).isOne();
+				}
+				assertThat(migration.isDone()).isFalse();
+				blocker.commit();
+				assertThat(migration.get(15, TimeUnit.SECONDS).success).isTrue();
+			}
+			assertThat(admin.queryForObject("""
+					SELECT indisvalid AND indisready FROM pg_index
+					WHERE indexrelid = 'short_links_owner_expiry_idx'::regclass
+					""", Boolean.class)).isTrue();
+			assertThat(admin.queryForObject("SELECT count(*) FROM short_links WHERE code = 'During11'", Integer.class)).isOne();
 		}
 	}
 

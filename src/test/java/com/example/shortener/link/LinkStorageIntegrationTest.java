@@ -45,7 +45,7 @@ class LinkStorageIntegrationTest extends LinkApiTestSupport {
 		assertThat(repository.insertIfCodeAvailable(new ShortCode("Case0001"), draftForOwner(target))).isPresent();
 		var otherDestination = draftForOwner(target.resolve("lower"));
 		assertThat(repository.insertIfCodeAvailable(new ShortCode("case0001"), otherDestination)).isPresent();
-		assertThat(repository.findRecentLinks(UUID.randomUUID(), null, 20)).isEmpty();
+		assertThat(repository.findRecentLinks(UUID.randomUUID(), LinkStatusFilter.ALL, null, 20).links()).isEmpty();
 		assertThatThrownBy(() -> jdbc.sql("INSERT INTO short_links (owner_id, code, target_url) VALUES (?, ?, ?)")
 				.param(ownerId).param("Case0001 ").param(target.resolve("invalid").toString()).update())
 				.isInstanceOf(DataIntegrityViolationException.class);

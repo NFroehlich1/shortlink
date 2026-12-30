@@ -1,71 +1,179 @@
-import { readJson } from '../../core/http.js';
 import { copyWithFeedback } from '../../shared/clipboard.js';
 import { showFeedback } from '../../shared/controls.js';
 import { dateLabel } from '../../shared/dateFormat.js';
-import { listLinks, shortUrlFor } from './linkApi.js';
-import { createExpiryTimer, destinationLabel, displayShortUrl } from './linkDisplay.js';
-import { isValidCode, validateLink } from './linkValidation.js';
+import { linkSettings, listLinks, PageReadError, readLinkPage, shortUrlFor, validateListItem } from './linkApi.js';
+import { createPageFeedback } from './pageFeedback.js';
+import { createLinkDeadlines } from './linkDeadlines.js';
+import { destinationLabel, displayShortUrl } from './linkDisplay.js';
+import { INITIAL, APPEND, REFRESH, COMPLETE, BLOCKED, FAILED, LinkPages, createPageRequests } from './pageRequests.js';
 
-const pageSize = 20;
+function describeFilter(value) {
+  const soon = value === 'expiring-soon';
+  const expired = value === 'expired';
+  return { value, soon, expired, hideExpired: value === 'active' || soon, reloadAfterExpiryEdit: expired || soon };
+}
 
-export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }) {
-  const library = document.querySelector('#library');
-  const list = document.querySelector('#links');
-  const more = document.querySelector('#more');
-  const notice = document.querySelector('#library-message');
-  const expiryTimer = createExpiryTimer(refreshExpiries);
-  let pageRequest = 0;
+export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted, onExpiryChanged }, adapters = {}) {
+  const { library = document.querySelector('#library'), read = listLinks, clock = window } = adapters;
+  const ownerDocument = library.ownerDocument;
+  const find = selector => library.querySelector(selector);
+  const filters = find('#link-status').children;
+  const list = find('#links');
+  const more = find('#more');
+  const notice = find('#library-message');
+  const feedback = createPageFeedback(notice, more, load, listMessage, () => pages.paused);
+  const deadlines = createLinkDeadlines(clock, list, focusFilter, updateVisibility,
+    error => reportDisplayFailure('deadlines', error));
+  const dialog = adapters.dialog ?? ownerDocument.querySelector('#manage');
+  const requests = createPageRequests(() => load(REFRESH), dialog, clock, ownerDocument.defaultView);
+  const records = new WeakMap();
+  let filter;
+  let pages;
 
-  document.querySelector('#new-link').onclick = onNewLink;
+  find('#new-link').onclick = onNewLink;
+
+  for (const button of filters) button.onclick = () => selectStatus(button.value);
 
   function show() {
     library.hidden = false;
-    loadLinks();
+    selectStatus('all');
+  }
+
+  function listMessage() {
+    if (pages.paused) return '';
+    if (deadlines.hasVisibleLinks()) return '';
+    if (!more.hidden) return 'Load more to see earlier links.';
+    return filter.value === 'all' ? 'Your first short link will appear here.' : 'No links match this filter.';
   }
 
   function hide() {
-    pageRequest++;
-    expiryTimer.stop();
+    requests.cancel();
+    pages = null;
+    deadlines.reset();
     list.replaceChildren();
-    more.onclick = null;
-    showFeedback(notice, '');
-    library.hidden = more.hidden = true;
+    feedback.reset();
+    library.hidden = true;
   }
 
-  async function loadLinks(before = '') {
-    const current = ++pageRequest;
-    more.hidden = true;
-    showFeedback(notice, 'Loading links…', 'loading');
+  function selectStatus(value) {
+    filter = describeFilter(value);
+    find('#expiry-window').hidden = true;
+    for (const button of filters) button.setAttribute('aria-pressed', button.value === value);
+    feedback.reset();
+    return reloadFilter();
+  }
+
+  function reloadFilter() {
+    deadlines.reset(filter);
+    list.replaceChildren();
+    pages = new LinkPages();
+    return load(INITIAL);
+  }
+
+  async function load(kind, before, { retry } = {}) {
+    const request = requests.begin(kind);
+    const restoreFocus = more.matches(':focus');
+    const clockOnly = kind === REFRESH && pages.paused;
+    if (kind !== REFRESH || retry) feedback.loading();
+    let stage = 'read';
+    let outcome;
     try {
-      const response = await listLinks(before);
-      if (current !== pageRequest) return;
-      if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
-      const page = await readJson(response, 200);
-      if (current !== pageRequest) return;
-      if (!Array.isArray(page.links) || page.links.length > pageSize ||
-          (page.next != null && !isValidCode(page.next))) throw new Error();
-      const rows = page.links.map(linkRow);
-      list.append(...rows);
-      refreshExpiries();
-      showFeedback(notice, list.children.length ? '' : 'Your first short link will appear here.', 'empty');
-      more.hidden = !page.next;
-      more.textContent = 'Load more';
-      const next = page.next;
-      more.onclick = next ? () => loadLinks(next) : null;
-    } catch {
-      if (current !== pageRequest) return;
-      showFeedback(notice, 'Couldn’t load your links.', 'error');
-      more.textContent = 'Try again';
-      more.hidden = false;
-      more.onclick = () => loadLinks(before);
+      if (request.throttled) {
+        outcome = BLOCKED;
+        return feedback.failed(kind, before, true);
+      }
+      const result = await pages.read(request, before, readPage);
+      if (!request.current()) return;
+      if (request.controller.signal.aborted) throw new PageReadError();
+      if (!result || !request.readable()) return feedback.cancelLoading();
+
+      stage = 'render';
+      for (const sample of result.samples) deadlines.server.observe(sample);
+      const appendedRows = clockOnly ? null : display(result, kind);
+      stage = 'deadlines';
+      deadlines.refresh(appendedRows);
+      stage = 'feedback';
+      if (clockOnly) feedback.clockChanged();
+      else feedback.loaded(kind, result.next);
+      outcome = COMPLETE;
+    } catch (error) {
+      if (!request.current()) return;
+      if (!(error instanceof PageReadError)) return reportDisplayFailure(stage, error);
+      outcome = FAILED;
+      handleReadFailure(error, request, before, clockOnly);
+    } finally {
+      if (request.current()) finishLoad(request, outcome, restoreFocus);
     }
   }
 
+  function handleReadFailure(error, request, before, clockOnly) {
+    if (error.response?.status === 429) requests.throttle(request, error.response);
+    if (clockOnly) feedback.clockChanged('Expiry times may be stale. Retrying…');
+    else feedback.failed(request.kind, before, request.throttled);
+  }
+
+  function finishLoad(request, outcome, restoreFocus) {
+    try {
+      if (outcome !== COMPLETE) deadlines.advance();
+    } catch (error) {
+      return reportDisplayFailure('deadlines', error);
+    } finally {
+      more.disabled = false;
+      if (request.current()) requests.finish(request, outcome, pages.paused);
+    }
+    if (restoreFocus && ownerDocument.activeElement === ownerDocument.body) {
+      if (more.hidden) focusFilter();
+      else more.focus();
+    }
+  }
+
+  function reportDisplayFailure(stage, error) {
+    console.error('Link display failed', stage, error instanceof TypeError ? 'TypeError' : 'Unexpected error');
+    requests.cancel();
+    deadlines.reset();
+    list.textContent = '';
+    more.disabled = false;
+    more.hidden = true;
+    showFeedback(notice, 'Cannot display links. Reload the page.', 'error');
+  }
+
+  function display(result, kind) {
+    if (filter.soon) {
+      const hint = find('#expiry-window');
+      const days = linkSettings().expiringSoonDays;
+      hint.textContent = days === 1 ? 'Active links that expire within the next day.'
+        : 'Active links that expire within the next ' + days + ' days.';
+      hint.hidden = false;
+    }
+    const { links, next } = result;
+    const appendedRows = kind === APPEND ? links.map(linkRow) : null;
+    if (appendedRows) list.append(...appendedRows);
+    else render(list, links, records, linkRow, focusFilter);
+    pages.commit(kind, result);
+    if (!next && more.matches(':focus')) focusFilter();
+    return appendedRows;
+  }
+
+  function focusFilter() {
+    find('#link-status [aria-pressed=true]').focus();
+  }
+
+  async function readPage(before, request) {
+    const signal = request.pageSignal();
+    let start = clock.performance.now();
+    const response = await read(before, filter.value, signal, () => {
+      start = clock.performance.now();
+    });
+    const received = clock.performance.now();
+    if (!request.current() || signal.aborted) return;
+    if (response.status === 401) return onSessionLost('Please sign in again to see your links.');
+    const { links, next, sample } = await readLinkPage(response, before, filter.value);
+    return { links, next, sample: { ...sample, start, received } };
+  }
+
   function linkRow(item) {
-    const { code, targetUrl, createdAt, expiresAt, title } = item;
-    validateLink(item);
-    if (typeof targetUrl !== 'string' || (title != null && typeof title !== 'string')) throw new Error();
-    const row = document.querySelector('#link-row').content.firstElementChild.cloneNode(true);
+    const { code, targetUrl, createdAt, expiresAt } = item;
+    const row = ownerDocument.querySelector('#link-row').content.firstElementChild.cloneNode(true);
     bindRowActions(row, item);
     const short = row.querySelector('a');
     short.href = shortUrlFor(code);
@@ -76,6 +184,8 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
     time.textContent = new Date(createdAt).toLocaleDateString('en', { dateStyle: 'medium' });
     time.title = 'Created ' + dateLabel(createdAt);
     if (expiresAt) row.dataset.expires = expiresAt;
+    row.dataset.code = code;
+    records.set(row, item);
     row.querySelector('.expiry span').textContent = expiresAt ? 'Expires ' + dateLabel(expiresAt) : 'No expiry';
     const button = row.querySelector('.copy');
     button.setAttribute('aria-label', 'Copy link ' + code);
@@ -99,44 +209,85 @@ export function createLinkLibrary({ actions, onSessionLost, onNewLink, onDeleted
   }
 
   function openAction(action, item, row) {
+    const originalPages = pages;
+    if (requests.pauseForEdit()) feedback.cancelLoading();
     actions.open(action, item, {
       renewing: row.classList.contains('expired'),
       onRemoved(message) {
+        if (pages !== originalPages) return;
         row.remove();
+        pages.remove(item.code);
         onDeleted(item.code);
-        showFeedback(notice, message);
-        if (!list.children.length && !more.hidden) more.click();
-        refreshExpiries();
+        deadlines.refresh();
+        feedback.show(message, 'info');
+        if (!deadlines.hasVisibleLinks() && !more.hidden) more.click();
       },
-      onUpdated(updated) {
-        row.replaceWith(linkRow(updated));
-        if (action === 'expiry') {
-          onExpiryChanged(updated);
-          showFeedback(notice, updated.expiresAt ? 'Expiry updated.' : 'This link no longer expires.', 'success');
-        } else {
-          showFeedback(notice, updated.title ? 'Title saved.' : 'Title removed.', 'success');
+      onUpdated(response) {
+        if (pages !== originalPages) return;
+        const updated = validateListItem(response);
+        const expiryEdit = action === 'expiry';
+        const message = expiryEdit ? expiryConfirmation(updated) : titleConfirmation(updated);
+        if (expiryEdit) onExpiryChanged(updated);
+        // Another tab may have renewed a link while its title was being edited.
+        const changedMembership = !expiryEdit && filter.value !== 'all' && updated.expiresAt !== item.expiresAt;
+        const reloadExpiry = expiryEdit && (row.hidden || !row.isConnected || filter.reloadAfterExpiryEdit);
+        if (changedMembership || reloadExpiry) {
+          feedback.prepareReload(message);
+          const reload = reloadFilter();
+          const reloadedPages = pages;
+          queueMicrotask(() => {
+            if (pages === reloadedPages) focusFilter();
+          });
+          return reload;
         }
-        refreshExpiries();
+        feedback.show(message, 'success');
+        const replacement = linkRow(updated);
+        row.replaceWith(replacement);
+        deadlines.refresh();
+        queueMicrotask(() => {
+          if (pages !== originalPages) return;
+          if (!replacement.isConnected || replacement.hidden) focusFilter();
+          else replacement.querySelector(action === 'title' ? '.rename' : '.expiry').focus();
+        });
       }
     });
   }
 
-  function refreshExpiries() {
-    let next = Infinity;
-    const now = Date.now();
-    for (const row of list.querySelectorAll('[data-expires]:not(.expired)')) {
-      const deadline = Date.parse(row.dataset.expires);
-      if (deadline > now) {
-        next = Math.min(next, deadline);
-        continue;
-      }
-      row.classList.add('expired');
-      row.querySelector('a').removeAttribute('href');
-      row.querySelector('.copy').disabled = row.querySelector('.qr').disabled = true;
-      row.querySelector('.expiry span').textContent = 'Expired · Renew';
-    }
-    expiryTimer.schedule(next);
+  function updateVisibility() {
+    if (!['error', 'loading'].includes(notice.dataset.state)) feedback.show();
   }
 
   return { show, hide };
+}
+
+function expiryConfirmation(link) {
+  return link.expiresAt ? 'Expiry updated.' : 'This link no longer expires.';
+}
+
+function titleConfirmation(link) {
+  return link.title ? 'Title saved.' : 'Title removed.';
+}
+
+// The code already matched. Compare only the fields used by the row and its actions.
+function sameRow(previous, current) {
+  return previous.targetUrl === current.targetUrl && previous.title === current.title
+    && previous.createdAt === current.createdAt && previous.expiresAt === current.expiresAt;
+}
+
+function render(list, links, records, linkRow, focusFilter) {
+  const previous = new Map(Array.from(list.children, row => [row.dataset.code, row]));
+  const rows = links.map(link => {
+    const row = previous.get(link.code);
+    return row && sameRow(records.get(row), link) ? row : linkRow(link);
+  });
+  if (rows.length === list.children.length && rows.every((row, i) => row === list.children[i])) return;
+  const focused = list.querySelector('li:focus-within');
+  const action = focused?.querySelector(':focus')?.dataset.action;
+  list.replaceChildren(...rows);
+  if (focused) {
+    const row = rows.find(row => row.dataset.code === focused.dataset.code);
+    const control = row?.querySelector('[data-action="' + action + '"]');
+    if (control && !row.hidden) control.focus();
+    else focusFilter();
+  }
 }

@@ -159,6 +159,99 @@ Titles are optional and unique per owner. Use one line of up to 80 Unicode code 
 
 The editor checks availability after a pause in typing. A unique index enforces the same rule on save, even across tabs. A signed-in owner can include `"title":"Spring Demo"` in `POST /api/links`.
 
+### Filter links by expiry
+
+The standalone clock and paging suite targets Node.js 24 with `node src/test/resources/static/linkStateTest.js`. The [Chrome dashboard test](#browser-test) runs the same suite plus the DOM scenarios. It targets current Chrome or Chromium (tested on Chrome 159), including Promise.withResolvers and checkVisibility. It checks each filter before, at and after expiry, including a backward server clock correction. Blocked clicks must preserve the scheduled retry after a failed time check.
+
+Deploy the API before the browser assets. `GET /api/config` returns the public origin, `linkPageSize` and `expiringSoonDays`. The same settings drive pagination, the database filter and the browser's deadline checks. The browser rejects invalid limits and offers a retry.
+
+`GET /api/links` accepts one `status` for your undeleted links.
+
+- `all` (default)
+- `active` includes permanent and unexpired links.
+- `expiring-soon` covers the next 168 hours, including across DST.
+- `expired` includes the deadline.
+
+Pages are live. Each request evaluates the filter at its own database time, returned as `serverTimeMillis` (Unix milliseconds). Results are ordered by creation time and then code, both descending. Pass `next` as the exclusive `before` cursor with the same filter until `next` is null. A newer link that expires between requests can be above the cursor. Restart without `before` to see it.
+
+`LinkStatusFilterIntegrationTest` verifies owner isolation, expiry boundaries and cursor behavior when a link changes status between requests.
+
+Focused lists refresh each minute outside edits. After page three, reselect the filter to refresh. Local expiry uses elapsed time since the server sample. Older unfiltered responses without a database timestamp use the midpoint of the HTTP Date’s one-second interval at zero network delay. Filtered pages require database time. Hiding the library releases the accumulated page codes. A device clock change triggers a fresh read. If it fails after sleep, the list warns that deadlines may be stale until the next successful read. A backward server correction can move an existing row outside the seven-day window. The browser hides it until it enters the window again. The server always enforces expiry.
+
+A saved edit or deletion is confirmed alongside any stale list warning. If saving reloads the current filter, a failed read keeps both messages. A successful reload clears the warning and confirms the edit. Switching filters clears the previous messages. If both refresh and pagination fail, **Retry older links** retries only the next page. The stale warning remains until the visible list refreshes.
+Each page sorts its own deadlines. A min-heap tracks the next event across pages, with one timer for the entire list. Reading the next deadline takes constant time. Updating the heap takes at most logarithmic time in the number of pending pages. The scheduler counts hidden rows as visibility changes, so showing an empty list message never searches through expired rows. A backward clock correction rebuilds the schedule because previously expired links can become active again.
+
+#### Retry timing
+
+HTTP 429 pauses list reads for at least the delay in `Retry-After`, including delays longer than five minutes. The client accepts whole seconds or a standard GMT date relative to the server's `Date`. An unusable value (including an empty header or a date without server time) falls back to five minutes. A missing header uses exponential backoff from two to sixty seconds. Throttled reads recover at the cooldown deadline without waiting for the regular one-minute poll.
+
+**Sleep recovery.** After sleep, a same-origin HEAD request bypasses the browser cache. When inferring elapsed time from whole-second HTTP dates, the client allows one extra second of uncertainty for relative delays. The original monotonic deadline remains an upper bound on the wait. Without a reliable server time, only the monotonic clock counts toward the delay.
+
+**Monitoring.** Ten HTTP 429 responses in five minutes trigger the `http_429` log and [alert](#security-alerts). The test `SecurityAlertsTest.onlyThrottlingTriggersAnAlert` checks the log and a local receiver. An invalid filter (400) alone produces no alert. Verify external delivery separately. See [metrics](#local-health-and-metrics) for HTTP errors and `shortlink.list` by filter.
+
+#### Upgrading from V10
+
+V11 builds `short_links_owner_expiry_idx` concurrently so writers can continue. Keep the adjacent `.sql.conf` file with the migration. Only V11 runs outside a transaction. For a separate Flyway job set `flyway.postgresql.transactional.lock=false` and use a direct or session-pooled PostgreSQL connection. Spring Boot already sets the corresponding session lock. The [V10 upgrade precautions](#upgrading-from-a-single-owner) still apply to older installations.
+
+Monitor `pg_stat_progress_create_index` and allow time for older transactions to finish. If the build fails, stop concurrent migration jobs and inspect `pg_index.indisvalid` and `indisready` for the named index. Have the database owner remove an invalid leftover with `DROP INDEX CONCURRENTLY public.short_links_owner_expiry_idx` outside a transaction. Review any failed Flyway history entry and resolve it before retrying. Verify both flags and run Flyway validation after recovery.
+
+V11 replaces the transactional draft from this PR. If a preview database already applied that draft, its checksum differs. Recreate disposable previews or plan a reviewed reconciliation against a backup before upgrading a persistent preview. Never disable checksum validation.
+
+#### Reproduce filter query plans
+
+Run `psql -X -d <disposable_database> -f docs/filter-plans.sql` from the project root.
+The [fixture](filter-plans.sql) measures the inner selection of `findRecentLinks` for
+`expiring-soon`. It uses temporary tables and rolls back. Each owner has 100,000 links.
+Owners 1 and 2 have only permanent and expired links respectively. All links for owner 3
+are due in one hour. Only the oldest 30 are due for owner 4. Page two follows match 20.
+The deep cursor follows match 90,000. A full page reads 21 rows to detect continuation.
+
+These are local PostgreSQL 17.12 execution times in milliseconds. Each case runs one
+warm-up with its full plan, then 20 samples with timing per node disabled. The table
+shows the discrete 95th percentile with the creation index alone and with the V11
+expiry index added. The last column gives the separate maxima of local buffer hits
+and reads with both indexes. A local read can be served by the OS cache.
+
+| Owner and page | Plan | Creation only p95 (ms) | Both p95 (ms) | Both max hits / reads |
+| --- | --- | ---: | ---: | ---: |
+| Dense, first | Custom | 0.013 | 0.016 | 2 / 3 |
+| Dense, first | Generic | 0.030 | 13.207 | 4 / 1,420 |
+| Dense, second | Custom | 0.025 | 0.032 | 1 / 7 |
+| Dense, second | Generic | 0.048 | 12.851 | 5 / 1,423 |
+| Dense, deep | Custom | 0.014 | 0.016 | 3 / 6 |
+| Dense, deep | Generic | 6.480 | 7.358 | 6 / 1,423 |
+| Sparse, first | Custom | 5.513 | 5.553 | 1 / 1,951 |
+| Sparse, first | Generic | 6.314 | 0.041 | 4 / 2 |
+| Sparse, second | Custom | 0.022 | 0.012 | 5 / 3 |
+| Sparse, second | Generic | 5.827 | 0.041 | 3 / 6 |
+
+With both indexes, the generic plan sorted 100,000 matches for the dense first page
+but only 30 for the sparse one. The custom plan used creation order and discarded
+99,970 rows on the sparse first page. Neither plan wins for every owner. Check
+which plans the driver actually uses under the target workload before forcing a
+strategy. These forced plans on temporary tables exclude network and concurrent
+traffic. The sample p95 cannot establish a production latency guarantee.
+
+#### Concurrent first-page reads
+
+A separate 60-second pgbench run on PostgreSQL 17.12 (ARM64, two CPUs, 768 MiB)
+used four clients and two worker threads. It completed 45,972 transactions with
+zero errors. Mean latency was 5.220 ms, p95 was 50.011 ms and p99 was 57.525 ms.
+The four 15-second intervals ranged from 735 to 783 transactions per second.
+
+To repeat it in a disposable database, use the 400,000-row fixture and both
+indexes from [filter-plans.sql](filter-plans.sql) on a shared table. Analyze it
+before starting. Run the first-page query with an empty cursor literal, a 168-hour
+window and a limit of 21. Randomly select owner 3 or 4 with equal probability
+per transaction. Use prepared statements with automatic plan selection and
+record individual transaction latencies with pgbench (`-n -M prepared -c 4 -j 2 -T 60 -P 15 -l`).
+These figures cover local SQL reads only. They exclude HTTP handling, writes
+and deep pagination.
+
+The `shortlink.list` timer measures the repository
+call with a single `filter` tag. Allowed values are `all`, `active`, `expired` and
+`expiring-soon`. Invalid filter requests are counted separately as HTTP errors.
+
 ### Expiry, deletion and QR codes
 
 - Select the clock next to **Shorten link** to set an expiry. Presets apply immediately. For **Custom duration**, enter a whole number of minutes, hours or days and select **Apply**. Choose from one minute through 365 days. Closing the menu discards unfinished edits. **No expiry** is the default for new links.
@@ -220,7 +313,7 @@ If a browser cannot parse an older destination, **My links** shows **Destination
 
 For a deployment, use an HTTPS origin in `PUBLIC_BASE_URL`. If you only share redirects, expose only `/r/` through the proxy and keep creation local. Set HSTS at the HTTPS endpoint. The application sets it on direct HTTPS requests. The in-memory quotas reset on restart and apply separately to each instance. For multiple instances, enforce a shared limit at the proxy.
 
-For deployment, provision roles with `db/roles.sql` as the database administrator first. Run the migrations from `src/main/resources/db/migration` as `shortener_migrator` in a separate deployment job. Start the web process with `SPRING_FLYWAY_ENABLED=false`, `app.google.client-id`, `app.google.client-secret`, `PUBLIC_BASE_URL`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME=shortener_app` and `SPRING_DATASOURCE_PASSWORD`. Keep the migration password in the deployment job. If Spring Boot runs the migrations itself, leave Flyway enabled and also supply `SPRING_FLYWAY_USER=shortener_migrator` and `SPRING_FLYWAY_PASSWORD`.
+For deployment, provision roles with `db/roles.sql` as the database administrator first. Run the migrations from `src/main/resources/db/migration` as `shortener_migrator` in a separate deployment job using the [V11 lock settings](#upgrading-from-v10). Start the web process with `SPRING_FLYWAY_ENABLED=false`, `app.google.client-id`, `app.google.client-secret`, `PUBLIC_BASE_URL`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME=shortener_app` and `SPRING_DATASOURCE_PASSWORD`. Keep the migration password in the deployment job. If Spring Boot runs the migrations itself, leave Flyway enabled and also supply `SPRING_FLYWAY_USER=shortener_migrator` and `SPRING_FLYWAY_PASSWORD`.
 
 ## Admin dashboard
 
@@ -329,6 +422,7 @@ When the validator can locate the error, `position` counts from 1 in UTF-16 code
 | HTTP | `errorCode` | Meaning |
 | --- | --- | --- |
 | 400 | `INVALID_URL` | The target is missing, blank or otherwise malformed. |
+| 400 | `INVALID_LINK_STATUS` | Supply one supported status or omit it. |
 | 400 | `INVALID_EXPIRY` | The lifetime is invalid, out of range or missing from an expiry update. |
 | 400 | `INVALID_CODE` | The supplied alias is empty or malformed. When available, `position` gives the first invalid character in the alias, counting from 1. |
 | 400 | `INVALID_TITLE` | The title is too long, contains disallowed characters or is missing from a title update or check. |
@@ -483,7 +577,7 @@ The reader test uses latches to control when each lookup returns and observes th
 
 ### Browser test
 
-Set `SHORTENER_BROWSER` to the Chrome or Chromium executable. On macOS with Google Chrome installed, run
+The browser suite targets current Chrome or Chromium and was verified in Chrome 159. Set `SHORTENER_BROWSER` to the browser executable. On macOS with Google Chrome installed, run
 
 ```sh
 SHORTENER_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ./mvnw clean verify
